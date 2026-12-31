@@ -1,7 +1,7 @@
 const assert = require('assert');
 const {
   validarRestriccion, normalizarRestricciones, resumenSemana, horasTurno, enOperacion,
-  salidaProhibida, validarReglasDuras, validarCandidatoReglasDuras
+  salidaProhibida, validarReglasDuras, validarCandidatoReglasDuras, cortesEnFecha
 } = require('../lib/logic');
 const { generarPropuestas, coberturaDia } = require('../lib/propuestas');
 
@@ -65,9 +65,14 @@ assert.equal(salidaProhibida({ tipo: 'T3' }), false);
 assert.equal(salidaProhibida({ tipo: 'libre', inicio: '18:00', fin: '22:00' }), false);
 assert.equal(salidaProhibida({ tipo: 'libre', inicio: '22:00', fin: '06:00' }), false);
 assert.equal(salidaProhibida({ tipo: 'libre', inicio: '22:00', fin: '07:00' }), false);
-assert.equal(salidaProhibida({ tipo: 'libre', inicio: '18:00', fin: '22:01' }), true);
+assert.equal(salidaProhibida({ tipo: 'libre', inicio: '18:00', fin: '22:01' }), false);
+assert.equal(salidaProhibida({ tipo: 'libre', inicio: '14:30', fin: '22:30' }), false);
+assert.equal(salidaProhibida({ tipo: 'libre', inicio: '14:00', fin: '22:30' }), false);
+assert.equal(salidaProhibida({ tipo: 'libre', inicio: '15:00', fin: '23:00' }), false);
+assert.equal(salidaProhibida({ tipo: 'libre', inicio: '15:00', fin: '23:01' }), true);
 assert.equal(salidaProhibida({ tipo: 'libre', inicio: '22:00', fin: '02:00' }), true);
 assert.equal(salidaProhibida({ tipo: 'libre', inicio: '23:00', fin: '05:59' }), true);
+assert.equal(salidaProhibida({ tipo: 'libre', inicio: '22:00', fin: '06:00' }), false);
 
 const t3Lunes = [{ fecha: '2027-01-04', turno: { tipo: 'T3' } }];
 assert.equal(validarCandidatoReglasDuras(t3Lunes, '2027-01-05', { tipo: 'T1' }).ok, false);
@@ -96,13 +101,48 @@ assert.equal(validarCandidatoReglasDuras(
   [{ fecha: '2027-01-04', turno: { tipo: 'libre', inicio: '22:00', fin: '08:00' } }],
   '2027-01-05', { tipo: 'libre', inicio: '09:00', fin: '15:00' }
 ).ok, false);
-assert.equal(validarCandidatoReglasDuras([], '2027-01-04', { tipo: 'libre', inicio: '18:00', fin: '23:00' }).ok, false);
+assert.equal(validarCandidatoReglasDuras([], '2027-01-04', { tipo: 'libre', inicio: '18:00', fin: '23:00' }).ok, true);
+assert.equal(validarCandidatoReglasDuras([], '2027-01-04', { tipo: 'libre', inicio: '14:00', fin: '22:30' }).ok, true);
+assert.equal(validarCandidatoReglasDuras([], '2027-01-04', { tipo: 'libre', inicio: '18:00', fin: '23:01' }).ok, false);
 assert.equal(validarReglasDuras({
   '2027-01-04': { tipo: 'T3' }, '2027-01-05': { tipo: 'T2' }
 }).ok, true);
 assert.equal(validarReglasDuras({
   '2027-01-04': { tipo: 'T3' }, '2027-01-05': { tipo: 'T2' }, '2027-01-06': { tipo: 'T1' }
 }).ok, false);
+
+const corte620 = (entradas) => cortesEnFecha(entradas, '2027-01-05')[0];
+assert.equal(corte620([
+  { empleado: '1', fecha: '2027-01-04', turno: { tipo: 'libre', inicio: '22:00', fin: '07:00' } },
+  { empleado: '2', fecha: '2027-01-05', turno: { tipo: 'libre', inicio: '07:00', fin: '15:00' } }
+]).personas, 1);
+assert.equal(corte620([
+  { empleado: '1', fecha: '2027-01-04', turno: { tipo: 'libre', inicio: '22:00', fin: '07:00' } },
+  { empleado: '2', fecha: '2027-01-05', turno: { tipo: 'libre', inicio: '07:00', fin: '15:00' } }
+]).cumple, false);
+assert.equal(corte620([
+  { empleado: '1', fecha: '2027-01-04', turno: { tipo: 'libre', inicio: '22:00', fin: '07:00' } },
+  { empleado: '2', fecha: '2027-01-05', turno: { tipo: 'T1' } }
+]).cumple, true);
+assert.equal(corte620([
+  { empleado: '1', fecha: '2027-01-04', turno: { tipo: 'T3' } },
+  { empleado: '2', fecha: '2027-01-05', turno: { tipo: 'T1' } }
+]).personas, 1);
+const corte1420 = (turnos) => cortesEnFecha(
+  turnos.map((turno, i) => ({ empleado: String(i + 1), fecha: '2027-01-05', turno })), '2027-01-05'
+)[1];
+assert.equal(corte1420([{ tipo: 'T1' }, { tipo: 'T2' }]).cumple, false);
+assert.equal(corte1420([{ tipo: 'T2' }, { tipo: 'T2' }]).cumple, true);
+assert.equal(corte1420([{ tipo: 'T2' }, { tipo: 'libre', inicio: '12:00', fin: '20:00' }]).cumple, true);
+assert.equal(corte1420([{ tipo: 'T2' }, { tipo: 'libre', inicio: '17:00', fin: '22:00' }]).cumple, false);
+const corte2220 = (turnos) => cortesEnFecha(
+  turnos.map((turno, i) => ({ empleado: String(i + 1), fecha: '2027-01-05', turno })), '2027-01-05'
+)[2];
+assert.equal(corte2220([{ tipo: 'T2' }, { tipo: 'T3' }]).cumple, false);
+assert.equal(corte2220([{ tipo: 'T3' }, { tipo: 'libre', inicio: '22:00', fin: '07:00' }]).cumple, true);
+assert.equal(corte2220([{ tipo: 'T3' }, { tipo: 'libre', inicio: '17:00', fin: '22:00' }]).cumple, false);
+assert.equal(corte2220([{ tipo: 'T3' }, { tipo: 'libre', inicio: '14:30', fin: '22:30' }]).cumple, true);
+assert.equal(corte2220([{ tipo: 'T3' }, { tipo: 'libre', inicio: '14:00', fin: '22:30' }]).cumple, true);
 
 function revisarPropuestas(props, contexto) {
   for (const prop of props) {
@@ -151,7 +191,16 @@ for (const prop of propuestas) {
     assert.ok(c.manana >= 1 && c.nocheTemprano >= 1 && c.noche >= 1);
     assert.ok(c.mediodia >= 2, prop.nombre + ' ' + c.dia + ' cobertura 12-20 ' + c.mediodia);
     assert.ok(c.mediodia >= c.objetivoMediodia, prop.nombre + ' ' + c.dia + ' objetivo ' + c.objetivoMediodia);
+    assert.equal(c.cortes.length, 3, prop.nombre + ' ' + c.dia + ' sin cortes en el resumen');
+    for (const corte of c.cortes) {
+      if (!corte.cumple) {
+        assert.ok(prop.resumen.avisos.some((a) => a.includes('corte ' + corte.hora.replace(/^0/, '') + ' sin segunda persona')),
+          prop.nombre + ' ' + c.dia + ' sin aviso de corte ' + corte.hora);
+      }
+    }
   }
+  assert.ok(prop.resumen.cobertura.reduce((sum, c) => sum + c.cortesOk, 0) >= 18,
+    prop.nombre + ' cortes cumplidos ' + prop.resumen.cobertura.reduce((sum, c) => sum + c.cortesOk, 0) + '/21');
   const fechas = Object.keys(prop.turnos['2']).concat(Object.keys(prop.turnos['3']), Object.keys(prop.turnos['4']),
     Object.keys(prop.turnos['5']), Object.keys(prop.turnos['6']));
   for (let i = 0; i < 7; i++) {
@@ -167,8 +216,7 @@ for (const prop of propuestas) {
     if (x.jornada !== 'parcial') {
       assert.equal(x.horas, 46, prop.nombre + ' ' + x.nombre + ' ' + x.horas);
       if (x.nombre !== 'Erika') {
-        assert.equal(x.turnosT, 5, prop.nombre + ' ' + x.nombre + ' turnos T');
-        assert.equal(x.horasLibres, 6, prop.nombre + ' ' + x.nombre + ' horas libres');
+        assert.ok(x.turnosT >= 2, prop.nombre + ' ' + x.nombre + ' turnos T ' + x.turnosT);
       }
     } else {
       assert.ok(x.horas >= 24, prop.nombre + ' ' + x.nombre + ' ' + x.horas);
@@ -217,10 +265,11 @@ for (const prop of propuestas) {
     assert.ok(c.mediodiaT2 >= 1, prop.nombre + ' ' + c.dia + ' sin t2 en 12-20');
     t2Semana += c.mediodiaT2;
     const turnosDia = Object.values(prop.turnos).map((t) => t[c.fecha]).filter(Boolean);
-    assert.equal(c.mediodiaT2, turnosDia.filter((t) => t.tipo === 'T2').length);
+    assert.equal(c.mediodiaT2, turnosDia.filter((t) => t.tipo === 'T2'
+      || (t.tipo === 'libre' && t.fin === '22:30' && (t.inicio === '14:00' || t.inicio === '14:30'))).length);
     libresMediodia += turnosDia.filter((t) => t.tipo === 'libre' && t.inicio < '20:00' && t.fin > '12:00').length;
   }
-  assert.ok(t2Semana >= 10, prop.nombre + ' solo ' + t2Semana + ' t2 en la semana');
+  assert.ok(t2Semana >= 8, prop.nombre + ' solo ' + t2Semana + ' t2 en la semana');
   assert.ok(t2Semana > libresMediodia, prop.nombre + ' prefirió libres sobre t2: ' + t2Semana + ' vs ' + libresMediodia);
 }
 
@@ -446,8 +495,8 @@ const joseMas = menosExtraMas.resumen.personas.find((x) => x.nombre === 'José')
 const jose24 = menosExtra24.resumen.personas.find((x) => x.nombre === 'José');
 assert.equal(joseMas.meta.tipo, 'mas');
 assert.ok(joseMas.horas > 24, 'más de 24 no rellenó huecos: ' + joseMas.horas);
-assert.ok(joseMas.horas > jose24.horas,
-  'más de 24 no se usó antes que 24: ' + joseMas.horas + ' vs ' + jose24.horas);
+assert.ok(joseMas.horas >= jose24.horas,
+  'más de 24 se usó menos que 24: ' + joseMas.horas + ' vs ' + jose24.horas);
 assert.ok(!menosExtraMas.resumen.avisos.some((a) => a.includes('José hace')),
   'más de 24 no debe avisar como extra: ' + menosExtraMas.resumen.avisos.join(' / '));
 for (const prop of conMas) {

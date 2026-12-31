@@ -335,6 +335,35 @@ function intervaloFront(fecha, turno) {
   return [base + r[0], base + r[1]];
 }
 
+const CORTES_CAJA = [
+  { hora: '6:20', minutos: 380 },
+  { hora: '14:20', minutos: 860 },
+  { hora: '22:20', minutos: 1340 }
+];
+
+function cortesFront(entradas, fecha) {
+  const base = Math.round(Date.parse(fecha + 'T12:00:00Z') / 86400000) * 1440;
+  return CORTES_CAJA.map((corte) => {
+    const momento = base + corte.minutos;
+    const presentes = new Set();
+    (entradas || []).forEach((x, i) => {
+      const intervalo = intervaloFront(x.fecha, x.turno);
+      if (intervalo && intervalo[0] <= momento && intervalo[1] > momento) {
+        presentes.add(x.empleado !== undefined ? String(x.empleado) : 'entrada-' + i);
+      }
+    });
+    return { hora: corte.hora, personas: presentes.size, cumple: presentes.size >= 2 };
+  });
+}
+
+function entradasDePersonas(personas, turnosPorEmpleado, contexto) {
+  return (personas || []).flatMap((p) => [
+    ...((contexto || {})[p.empleado] || []).map((x) => ({ empleado: p.empleado, fecha: x.fecha, turno: x.turno })),
+    ...Object.entries((turnosPorEmpleado || {})[p.empleado] || p.turnos || {})
+      .map(([fecha, turno]) => ({ empleado: p.empleado, fecha, turno }))
+  ]);
+}
+
 function erroresSecuenciaFront(turnos) {
   const lista = Object.entries(turnos || {})
     .filter(([, turno]) => turno && turno.tipo !== 'descanso')
@@ -344,8 +373,8 @@ function erroresSecuenciaFront(turnos) {
   const errores = [];
   for (const x of lista) {
     const fin = ((x.intervalo[1] % 1440) + 1440) % 1440;
-    if (fin > 1320 || fin < 360) {
-      errores.push({ fecha: x.fecha, fechas: [x.fecha], error: 'Salida entre 22:00 y 6:00 no permitida por transporte.' });
+    if (fin > 1380 || fin < 360) {
+      errores.push({ fecha: x.fecha, fechas: [x.fecha], error: 'Salida entre 23:00 y 6:00 no permitida por transporte.' });
     }
   }
   for (let i = 1; i < lista.length; i++) {
@@ -483,8 +512,10 @@ function coberturaCelda(dias) {
     });
     const mediodia = rangos.filter(([a, b]) => a < 20 && b > 12).length;
     const objetivo = [1, 4].includes((fechaLocal(fecha).getDay() + 6) % 7) ? 3 : 2;
+    const cortes = cortesFront(entradasDePersonas(semanaData.personas), fecha);
     return `<td class="cobertura"><span class="mini">t1 ${cuenta('T1')}</span> <span class="mini">t2 ${cuenta('T2')}</span> <span class="mini">t3 ${cuenta('T3')}</span>
-      <div class="${mediodia >= objetivo ? 'oktext' : 'alert'}">12–20: ${mediodia}/${objetivo} · t2 ${cuenta('T2')}</div></td>`;
+      <div class="${mediodia >= objetivo ? 'oktext' : 'alert'}">12–20: ${mediodia}/${objetivo} · t2 ${cuenta('T2')}</div>
+      <div class="${cortes.every((c) => c.cumple) ? 'oktext' : 'alert'}">Cortes ${cortes.map((c) => c.hora + ' ' + c.personas + '/2').join(' · ')}</div></td>`;
   }).join('');
 }
 
@@ -567,27 +598,37 @@ function recalcularPropuesta(prop) {
   }
   const huecos = [];
   const avisos = [];
+  const entradas = entradasDePersonas(personas, prop.turnos, contextoPropuestas);
+  const intervalos = entradas.map((x) => intervaloFront(x.fecha, x.turno)).filter(Boolean);
   prop.resumen.cobertura = dias.map((fecha, i) => {
     const turnosDia = personas.map((x) => (prop.turnos[x.empleado] || {})[fecha]).filter(Boolean);
     const rangos = turnosDia.map(rangoTurnoFront).filter(Boolean);
+    const base = Math.round(Date.parse(fecha + 'T12:00:00Z') / 86400000) * 1440;
     const minimo = (desde, hasta) => {
       let min = Infinity;
       for (let m = desde; m < hasta; m += 30) {
-        min = Math.min(min, rangos.filter(([a, b]) => a <= m && b > m).length);
+        min = Math.min(min, intervalos.filter(([a, b]) => a <= base + m && b > base + m).length);
       }
       return min === Infinity ? 0 : min;
     };
+    const cortes = cortesFront(entradas, fecha);
     const c = {
       fecha, dia: DIAS[i],
       manana: minimo(360, 720),
       mediodia: rangos.filter(([a, b]) => a < 1200 && b > 720).length,
-      mediodiaT2: turnosDia.filter((t) => t.tipo === 'T2').length,
+      mediodiaT2: turnosDia.filter((t) => t.tipo === 'T2'
+      || (t.tipo === 'libre' && t.fin === '22:30' && (t.inicio === '14:00' || t.inicio === '14:30'))).length,
       mediodiaSimultaneo: minimo(720, 1200),
       nocheTemprano: minimo(1200, 1320),
-      noche: minimo(1320, 1800),
+      noche: minimo(1320, 1440),
       objetivoMediodia: (i === 1 || i === 4) ? 3 : 2,
-      evento: eventos.some((e) => e.fecha === fecha)
+      evento: eventos.some((e) => e.fecha === fecha),
+      cortes,
+      cortesOk: cortes.filter((x) => x.cumple).length
     };
+    for (const corte of cortes) {
+      if (!corte.cumple) avisos.push(DIAS[i] + ' corte ' + corte.hora + ' sin segunda persona.');
+    }
     if (c.manana < 1 || c.nocheTemprano < 1 || c.noche < 1) huecos.push(fecha + ' con horas sin gente.');
     if (c.mediodia < c.objetivoMediodia) {
       avisos.push(DIAS[i] + ': no se llegó a ' + c.objetivoMediodia + ' personas entre 12:00 y 20:00.');
@@ -717,12 +758,14 @@ function panelPropuestas() {
     const parcialesOk = parciales.filter((x) => (x.meta && x.meta.tipo === '46' ? x.horas === 46 : x.horas >= 24)).length;
     const hayMetas = parciales.some((x) => x.meta && x.meta.tipo !== '24');
     const diasMediodiaOk = prop.resumen.cobertura.filter((c) => c.mediodia >= c.objetivoMediodia).length;
+    const cortesOk = prop.resumen.cobertura.reduce((sum, c) => sum + (c.cortesOk ?? (c.cortes || []).filter((x) => x.cumple).length), 0);
     return `<article class="card grid propuesta">
     <h3>${esc(prop.nombre)}</h3>
     <div class="resumen-chips">
       <span class="chip ${completosOk === completos.length ? 'chip-ok' : 'chip-mal'}">Completos 46 h: ${completosOk}/${completos.length}</span>
       <span class="chip ${parcialesOk === parciales.length ? 'chip-ok' : 'chip-mal'}">${hayMetas ? 'Parciales en su meta' : 'Parciales 24+'}: ${parcialesOk}/${parciales.length}</span>
       <span class="chip ${diasMediodiaOk === 7 ? 'chip-ok' : 'chip-mal'}">12–20 cumple: ${diasMediodiaOk}/7 días</span>
+      <span class="chip ${cortesOk === 21 ? 'chip-ok' : 'chip-mal'}">Cortes de caja: ${cortesOk}/21</span>
       <span class="chip ${prop.resumen.huecos.length ? 'chip-mal' : 'chip-ok'}">${prop.resumen.huecos.length ? prop.resumen.huecos.length + ' hueco(s)' : 'Sin huecos'}</span>
     </div>
     ${miniMapa(prop, personas, i)}
@@ -732,6 +775,7 @@ function panelPropuestas() {
     <details><summary>Detalle por persona</summary>
     <div class="grid" style="gap:4px;margin-top:8px">${personas.map((x) => `<div style="background:${colorPersona(x)};padding:6px 8px;border-radius:8px">${esc(x.nombre)}${x.jornada === 'parcial' ? ' · ' + esc(textoMeta(x.meta)) : ''} · <strong class="${x.jornada === 'parcial' ? ((x.meta && x.meta.tipo === '46' ? x.horas === 46 : x.horas >= 24) ? 'oktext' : 'alert') : (x.horas === 46 ? 'oktext' : 'alert')}">${x.horas} h</strong> · ${x.turnosT} T${x.horasLibres ? ' + ' + x.horasLibres + ' libres' : ''} · ${x.descansos} descansos</div>`).join('')}</div>
     <div class="muted" style="margin-top:8px">12–20 por día (t2 primero, cuenta todo turno que se traslape): ${prop.resumen.cobertura.map((c, i) => DIAS_TXT[DIAS[i]].slice(0, 3) + ' ' + c.mediodia + '/' + c.objetivoMediodia + ' · t2 ' + (c.mediodiaT2 ?? personas.filter((x) => (prop.turnos[x.empleado] || {})[c.fecha]?.tipo === 'T2').length)).join(' · ')}</div>
+    <div class="muted">Cortes por día (2 personas a las 6:20, 14:20 y 22:20): ${prop.resumen.cobertura.map((c, i) => DIAS_TXT[DIAS[i]].slice(0, 3) + ' ' + (c.cortes || []).map((x) => x.hora.replace(/^0/, '') + ' ' + x.personas + '/2').join(' · ')).join(' | ')}</div>
     <div class="muted">Noche por día: ${prop.resumen.cobertura.map((c) => c.noche).join(' · ')}</div>
     </details>
     <button class="primary grande usar-propuesta" data-usar-propuesta="${i}">Usar esta propuesta</button>
@@ -854,6 +898,7 @@ async function vistaHorario() {
     <div class="vista-dia grid">
       <div class="selector-dias">${dias.map((f, i) => `<button data-dia="${i}" class="${i === diaSel ? 'active' : ''}"><span>${DIAS_TXT[DIAS[i]].slice(0, 3)}</span><strong>${Number(f.slice(8))}</strong></button>`).join('')}</div>
       <div class="cobertura-dia"><strong>${DIAS_TXT[DIAS[diaSel]]} ${fmtFecha(fechaSel)}</strong><span>t1 ${cuentaSel('T1')} · t2 ${cuentaSel('T2')} · t3 ${cuentaSel('T3')}</span></div>
+      ${(() => { const cortesSel = cortesFront(entradasDePersonas(semanaData.personas), fechaSel); return `<div class="${cortesSel.every((c) => c.cumple) ? 'muted' : 'alert'}">Cortes de caja: ${cortesSel.map((c) => c.hora + ' ' + c.personas + '/2').join(' · ')}${cortesSel.filter((c) => !c.cumple).map((c) => ' · corte ' + c.hora + ' sin segunda persona').join('')}</div>`; })()}
       ${gerencia ? '<p class="muted">Toca un turno para rotar T1→T2→T3→Descanso. Con pincel, desliza para pintar.</p>' : ''}
       ${tarjetasDia || '<div class="card muted">Sin personas.</div>'}
     </div>
