@@ -1,5 +1,5 @@
 const assert = require('assert');
-const { validarRestriccion, normalizarRestricciones, resumenSemana, horasTurno } = require('../lib/logic');
+const { validarRestriccion, normalizarRestricciones, resumenSemana, horasTurno, enOperacion } = require('../lib/logic');
 const { generarPropuestas } = require('../lib/propuestas');
 
 const restricciones = {
@@ -233,5 +233,52 @@ for (const prop of generarPropuestas({ semana: '2027-01-04', personas: equipo, p
     else assert.equal(x.horas, 46, prop.nombre + ' ' + x.nombre + ' ' + x.horas);
   }
 }
+
+
+assert.equal(enOperacion({ nombre: 'Rosalba' }), false);
+assert.equal(enOperacion({ nombre: 'ROSALBA Pérez' }), false);
+assert.equal(enOperacion({ nombre: 'Rósalba' }), false);
+assert.equal(enOperacion({ nombre: 'Rosalba', enOperacion: true }), true);
+assert.equal(enOperacion({ nombre: 'Erika', enOperacion: false }), false);
+assert.equal(enOperacion({ nombre: 'Erika' }), true);
+
+const conRosalba = [
+  ...equipo,
+  { empleado: '7', nombre: 'Rosalba', jornada: 'completo' },
+  { empleado: '8', nombre: 'ROSALBA Otra', jornada: 'parcial' }
+];
+const reglasRosalba = {
+  fija: 'Erika', salidaFija: '07:00', descansosFija: 2,
+  cubren: ['Rosalba', 'Julieta', 'Sandra', 'Rebeca'],
+  cubrenSabado: ['Rosalba', 'José', 'Carlos']
+};
+const baseRosalba = generarPropuestas({ semana: '2027-01-04', personas: equipo, peticiones: [], eventos: [] });
+for (const [i, prop] of generarPropuestas({
+  semana: '2027-01-04', personas: conRosalba, reglas: reglasRosalba,
+  peticiones: [{ empleado: '7', desde: '2027-01-04', hasta: '2027-01-10' }], eventos: []
+}).entries()) {
+  assert.ok(!prop.turnos['7'] && !prop.turnos['8'], prop.nombre + ' le dio turnos a Rosalba');
+  assert.ok(!prop.resumen.personas.some((x) => enOperacion(x) === false), prop.nombre + ' contó a Rosalba en el resumen');
+  assert.equal(prop.resumen.personas.length, equipo.length, prop.nombre + ' plantilla con Rosalba');
+  assert.ok(!prop.resumen.avisos.some((a) => /rosalba/i.test(a)), prop.nombre + ' avisó de Rosalba: ' + prop.resumen.avisos.join(' / '));
+  assert.deepEqual(prop.resumen.cobertura, baseRosalba[i].resumen.cobertura, prop.nombre + ' cobertura cambió por Rosalba');
+  assert.deepEqual(prop.turnos, baseRosalba[i].turnos, prop.nombre + ' turnos cambiaron por Rosalba');
+  for (const x of prop.resumen.personas) {
+    if (x.jornada === 'parcial') assert.ok(x.horas >= 24, prop.nombre + ' ' + x.nombre + ' ' + x.horas);
+    else assert.equal(x.horas, 46, prop.nombre + ' ' + x.nombre + ' ' + x.horas);
+  }
+}
+for (const prop of generarPropuestas({
+  semana: '2027-01-04', personas: conRosalba, peticiones: [], eventos: [],
+  reglas: { ...reglasRosalba, fija: 'Rosalba' }
+})) {
+  assert.ok(!prop.turnos['7'], prop.nombre + ' puso a Rosalba de fija');
+  assert.ok(!prop.resumen.avisos.some((a) => /rosalba/i.test(a)), prop.nombre + ' avisó de la fija Rosalba');
+}
+const rosalbaReactivada = generarPropuestas({
+  semana: '2027-01-04', peticiones: [], eventos: [],
+  personas: [...equipo, { empleado: '7', nombre: 'Rosalba', jornada: 'completo', enOperacion: true }]
+});
+assert.ok(rosalbaReactivada[0].resumen.personas.some((x) => x.nombre === 'Rosalba'), 'Rosalba reactivada no volvió');
 
 console.log('harness ok');

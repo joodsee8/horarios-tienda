@@ -21,6 +21,20 @@ let modoHorario = window.innerWidth <= 820 ? 'dia' : 'semana';
 let scrollGuardado = null;
 let pintarCeldaPorClave = {};
 
+function enOperacionFront(persona) {
+  if (!persona) return false;
+  if (persona.enOperacion === true) return true;
+  if (persona.enOperacion === false) return false;
+  const primero = String(persona.nombre || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().trim().split(/\s+/)[0];
+  return primero !== 'rosalba';
+}
+function soloOperacion(data) {
+  if (!data) return data;
+  data.personas = (data.personas || []).filter(enOperacionFront);
+  data.peticiones = (data.peticiones || []).filter((x) => enOperacionFront({ nombre: x.nombre }));
+  return data;
+}
 function esc(v) {
   return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
@@ -135,7 +149,7 @@ function pantallaCambio() {
 
 async function cargarBase() {
   const [p, e] = await Promise.all([api('/api/requests'), api('/api/events')]);
-  peticiones = p.peticiones;
+  peticiones = p.peticiones.filter((x) => x.empleado === usuario.empleado || enOperacionFront({ nombre: x.nombre }));
   eventos = e.eventos;
   if (usuario.rol === 'gerencia') usuarios = (await api('/api/users')).usuarios;
 }
@@ -405,11 +419,39 @@ function coberturaCelda(dias) {
   }).join('');
 }
 
+function miniCelda(persona, fecha, turno) {
+  const pidio = semanaData ? semanaData.peticiones.filter((x) => x.empleado === persona.empleado && fecha >= x.desde && fecha <= x.hasta) : [];
+  let texto = 'DESCANSO';
+  let clase = 'mini-descanso';
+  if (turno && TURNOS[turno.tipo]) { texto = turno.tipo.toLowerCase(); clase = ''; }
+  else if (turno && turno.tipo === 'libre') {
+    const corta = (h) => { const [hh, mm] = String(h).split(':'); return mm === '00' ? String(Number(hh)) : Number(hh) + ':' + mm; };
+    texto = corta(turno.inicio) + '–' + corta(turno.fin);
+    clase = '';
+  }
+  else if (pidio.length) { texto = pidio[0].tipo === 'vacaciones' ? 'VACACIONES' : 'DÍA LIBRE'; clase = 'mini-peticion'; }
+  const fondo = clase === 'mini-descanso' ? '#111111' : colorPersona(persona);
+  return `<td class="${clase}" style="background:${fondo}">${esc(texto)}</td>`;
+}
+
+function miniMapa(prop, personas) {
+  const dias = DIAS.map((_, i) => sumarDias(semana, i));
+  const iniciales = ['L', 'M', 'X', 'J', 'V', 'S', 'D'];
+  return `<div class="mini-mapa-wrap"><table class="mini-mapa">
+    <thead><tr><th class="mini-nombre"></th>${dias.map((f, i) => `<th>${iniciales[i]}<span>${Number(f.slice(8))}</span></th>`).join('')}</tr></thead>
+    <tbody>${personas.map((x) => `<tr>
+      <td class="mini-nombre" style="background:${colorPersona(x)}">${esc(x.nombre)}</td>
+      ${dias.map((f) => miniCelda(x, f, (prop.turnos[x.empleado] || {})[f])).join('')}
+    </tr>`).join('')}</tbody>
+  </table></div>`;
+}
+
 function panelPropuestas() {
   if (!propuestas.length) return '';
   return `<h2>Propuestas</h2><div class="propuestas-scroll">${propuestas.map((prop, i) => {
-    const completos = prop.resumen.personas.filter((x) => x.jornada !== 'parcial');
-    const parciales = prop.resumen.personas.filter((x) => x.jornada === 'parcial');
+    const personas = prop.resumen.personas.filter(enOperacionFront);
+    const completos = personas.filter((x) => x.jornada !== 'parcial');
+    const parciales = personas.filter((x) => x.jornada === 'parcial');
     const completosOk = completos.filter((x) => x.horas === 46).length;
     const parcialesOk = parciales.filter((x) => x.horas >= 24).length;
     const coberturaMin = Math.min(...prop.resumen.cobertura.map((c) => c.mediodia));
@@ -421,11 +463,14 @@ function panelPropuestas() {
       <span class="chip">12–20 mínimo: ${coberturaMin}</span>
       <span class="chip ${prop.resumen.huecos.length ? 'chip-mal' : 'chip-ok'}">${prop.resumen.huecos.length ? prop.resumen.huecos.length + ' hueco(s)' : 'Sin huecos'}</span>
     </div>
+    ${miniMapa(prop, personas)}
     ${prop.resumen.huecos.map((h) => `<div class="alert">${esc(h)}</div>`).join('')}
     ${prop.resumen.avisos.map((a) => `<div class="muted">${esc(a)}</div>`).join('')}
-    <div class="grid" style="gap:4px">${prop.resumen.personas.map((x) => `<div style="background:${colorPersona(x)};padding:8px 10px;border-radius:8px">${esc(x.nombre)} · <strong class="${x.jornada === 'parcial' ? (x.horas >= 24 ? 'oktext' : 'alert') : (x.horas === 46 ? 'oktext' : 'alert')}">${x.horas} h</strong> · ${x.turnosT} T${x.horasLibres ? ' + ' + x.horasLibres + ' libres' : ''} · ${x.descansos} descansos</div>`).join('')}</div>
-    <div class="muted">12–20 por día: ${prop.resumen.cobertura.map((c) => c.mediodia + '/' + c.objetivoMediodia).join(' · ')}</div>
+    <details><summary>Detalle por persona</summary>
+    <div class="grid" style="gap:4px;margin-top:8px">${personas.map((x) => `<div style="background:${colorPersona(x)};padding:8px 10px;border-radius:8px">${esc(x.nombre)} · <strong class="${x.jornada === 'parcial' ? (x.horas >= 24 ? 'oktext' : 'alert') : (x.horas === 46 ? 'oktext' : 'alert')}">${x.horas} h</strong> · ${x.turnosT} T${x.horasLibres ? ' + ' + x.horasLibres + ' libres' : ''} · ${x.descansos} descansos</div>`).join('')}</div>
+    <div class="muted" style="margin-top:8px">12–20 por día: ${prop.resumen.cobertura.map((c) => c.mediodia + '/' + c.objetivoMediodia).join(' · ')}</div>
     <div class="muted">Noche por día: ${prop.resumen.cobertura.map((c) => c.noche).join(' · ')}</div>
+    </details>
     <button class="primary grande usar-propuesta" data-usar-propuesta="${i}">Usar esta propuesta</button>
   </article>`;
   }).join('')}</div>`;
@@ -451,7 +496,7 @@ function formReglas() {
 }
 
 async function vistaHorario() {
-  semanaData = await api('/api/week?semana=' + semana);
+  semanaData = soloOperacion(await api('/api/week?semana=' + semana));
   const dias = DIAS.map((_, i) => sumarDias(semana, i));
   const gerencia = usuario.rol === 'gerencia';
   if (gerencia && !reglas) {
@@ -813,6 +858,7 @@ function vistaEquipo() {
     <div class="grid grid2">${usuarios.map((u) => `<article class="card grid">
       <div class="row spread" style="background:${colorPersona(u)};margin:-16px -16px 0;padding:12px 16px;border-radius:14px 14px 0 0"><strong>${esc(u.nombre)}</strong><span class="badge">${u.rol === 'gerencia' ? 'Gerencia' : u.jornada === 'parcial' ? 'Parcial · mín. 24 h' : 'Completo · 46 h exactas'}</span></div>
       <div class="muted">Empleado ${esc(u.empleado)}${u.activo ? '' : ' · desactivada'}${cumplePartes(u)[0] ? ' · Cumpleaños ' + cumplePartes(u)[0] + ' ' + cumplePartes(u)[1] : ''}</div>
+      ${enOperacionFront(u) ? '' : '<span class="badge warn">Fuera de la operación</span>'}
       <details><summary>Color y cumpleaños</summary>
         <div class="grid grid2" style="margin-top:10px">
           <label>Color<input type="color" id="color-${u.id}" value="${colorPersona(u)}"></label>
@@ -824,6 +870,7 @@ function vistaEquipo() {
       <div class="row">
         <button data-reset="${u.id}">Nueva contraseña temporal</button>
         <button data-activo="${u.id}|${u.activo ? '0' : '1'}">${u.activo ? 'Desactivar' : 'Activar'}</button>
+        <button data-operacion="${u.id}|${enOperacionFront(u) ? '0' : '1'}">${enOperacionFront(u) ? 'Sacar de la operación' : 'Meter a la operación'}</button>
       </div>
       <div id="temp-${u.id}"></div>
     </article>`).join('')}</div>
@@ -846,7 +893,7 @@ function vistaEventos() {
 }
 
 async function vistaInicio() {
-  semanaData = await api('/api/week?semana=' + semana);
+  semanaData = soloOperacion(await api('/api/week?semana=' + semana));
   const yo = semanaData.personas[0];
   const hoy = iso(new Date());
   const proximo = yo && semanaData.publicado
@@ -1108,6 +1155,15 @@ function enlazar() {
       const [id, activo] = b.dataset.activo.split('|');
       await api('/api/users/' + id, { method: 'PATCH', body: { activo: activo === '1' } });
       await cargarBase();
+      pintar();
+    };
+  });
+  document.querySelectorAll('[data-operacion]').forEach((b) => {
+    b.onclick = async () => {
+      const [id, enOp] = b.dataset.operacion.split('|');
+      await api('/api/users/' + id, { method: 'PATCH', body: { enOperacion: enOp === '1' } });
+      await cargarBase();
+      toast(enOp === '1' ? 'Ya cuenta en la operación' : 'Ya no cuenta en la operación');
       pintar();
     };
   });
