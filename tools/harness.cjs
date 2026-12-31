@@ -1,5 +1,6 @@
 const assert = require('assert');
 const { validarRestriccion, resumenSemana, horasTurno } = require('../lib/logic');
+const { generarPropuestas } = require('../lib/propuestas');
 
 const restricciones = {
   dias: {
@@ -32,9 +33,67 @@ assert.equal(completo.alertas.length, 0);
 
 const pasado = resumenSemana('parcial', [{ tipo: 'T1' }, { tipo: 'T2' }, { tipo: 'T3' }, { tipo: 'T1' }]);
 assert.equal(pasado.horas, 32);
-assert.ok(pasado.alertas.some((a) => a.includes('24 h')));
+assert.equal(pasado.alertas.length, 0);
+const corto = resumenSemana('parcial', [{ tipo: 'T1' }, { tipo: 'T2' }]);
+assert.ok(corto.avisos.some((a) => a.includes('24 h')));
 
 const seisT = resumenSemana('completo', Array.from({ length: 6 }, () => ({ tipo: 'T1' })));
 assert.ok(seisT.alertas.some((a) => a.includes('5 turnos T')));
+
+
+const futura = { ...restricciones, desde: '2027-02-01' };
+assert.equal(validarRestriccion(futura, '2027-01-04', { tipo: 'T3' }).ok, true);
+const vigente = { ...restricciones, desde: '2027-01-01' };
+assert.equal(validarRestriccion(vigente, '2027-01-04', { tipo: 'T3' }).ok, false);
+
+const DIAS = ['lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado', 'domingo'];
+const restr = (fn) => ({ desde: '2027-01-01', dias: Object.fromEntries(DIAS.map((d) => [d, fn(d)])) });
+const equipo = [
+  { empleado: '1', nombre: 'Erika', jornada: 'completo' },
+  { empleado: '2', nombre: 'Julieta', jornada: 'completo' },
+  { empleado: '3', nombre: 'Sandra', jornada: 'completo' },
+  { empleado: '4', nombre: 'Rebeca', jornada: 'completo' },
+  { empleado: '5', nombre: 'José', jornada: 'parcial', restricciones: restr((d) => d === 'sabado'
+    ? { turnos: ['T1', 'T2', 'T3'], modo: 'solo-turnos' }
+    : d === 'domingo' ? { turnos: ['ninguno'], modo: 'solo-turnos' } : { turnos: ['T1', 'T2'], modo: 'solo-turnos' }) },
+  { empleado: '6', nombre: 'Carlos', jornada: 'parcial', restricciones: restr((d) => d === 'sabado'
+    ? { turnos: ['T1', 'T2', 'T3'], modo: 'solo-turnos' }
+    : { turnos: ['T1', 'T2'], modo: 'solo-turnos' }) }
+];
+const propuestas = generarPropuestas({
+  semana: '2027-01-04', personas: equipo, peticiones: [],
+  eventos: [{ fecha: '2027-01-08', titulo: 'Concierto' }]
+});
+assert.equal(propuestas.length, 3);
+for (const prop of propuestas) {
+  assert.equal(prop.resumen.huecos.length, 0, prop.nombre + ': ' + prop.resumen.huecos.join(' '));
+  const erika = prop.resumen.personas.find((x) => x.nombre === 'Erika');
+  assert.equal(erika.descansos, 2);
+  assert.equal(Object.keys(prop.turnos['1']).length, 5);
+  for (const turno of Object.values(prop.turnos['1'])) {
+    assert.equal(turno.inicio, '22:00');
+    assert.ok(['07:00', '08:00'].includes(turno.fin));
+  }
+  for (const c of prop.resumen.cobertura) {
+    assert.ok(c.manana >= 1 && c.nocheTemprano >= 1 && c.noche >= 1);
+    assert.ok(c.mediodia >= c.objetivoMediodia || prop.resumen.avisos.some((a) => a.includes(c.dia)));
+  }
+  const fechas = Object.keys(prop.turnos['2']).concat(Object.keys(prop.turnos['3']), Object.keys(prop.turnos['4']),
+    Object.keys(prop.turnos['5']), Object.keys(prop.turnos['6']));
+  for (let i = 0; i < 7; i++) {
+    const fecha = '2027-01-' + String(4 + i).padStart(2, '0');
+    if (!prop.turnos['1'][fecha]) {
+      const cubre = ['2', '3', '4'].some((e) => prop.turnos[e][fecha] && prop.turnos[e][fecha].tipo === 'T3')
+        || (i === 5 && ['5', '6'].some((e) => prop.turnos[e][fecha] && prop.turnos[e][fecha].tipo === 'T3'));
+      assert.ok(cubre, 'descanso de Erika sin cobertura válida: ' + fecha);
+    }
+  }
+  assert.ok(fechas.length > 0);
+  for (const x of prop.resumen.personas) {
+    if (x.jornada !== 'parcial') assert.ok(x.horas <= 46, x.nombre + ' ' + x.horas);
+  }
+}
+const sinErika = generarPropuestas({ semana: '2027-01-04', personas: equipo.slice(1), peticiones: [], eventos: [] });
+assert.ok(sinErika[0].resumen.avisos.some((a) => a.includes('Erika no está')));
 
 console.log('harness ok');

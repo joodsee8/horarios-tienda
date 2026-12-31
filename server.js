@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const path = require('path');
 const { MongoClient, ObjectId } = require('mongodb');
 const { TURNOS, validarRestriccion, resumenSemana, horasTurno } = require('./lib/logic');
+const { REGLAS_BASE, generarPropuestas } = require('./lib/propuestas');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -37,7 +38,12 @@ async function conectarMongo() {
     await db.collection('restrictions').createIndex({ tienda: 1, empleado: 1 }, { unique: true });
     mongoError = '';
   } catch (e) {
-    mongoError = 'No se pudo conectar a MongoDB';
+    const msg = String(e.message || '');
+    if (/auth|bad auth|authentication failed/i.test(msg)) mongoError = 'Mongo rechazó el usuario o la contraseña de la URI';
+    else if (/whitelist|IP|Could not connect to any servers|timed out|ETIMEDOUT/i.test(msg)) mongoError = 'Mongo no aceptó la conexión: revisa Network Access en Atlas (0.0.0.0/0)';
+    else if (/Invalid connection string|Invalid scheme|must start with/i.test(msg)) mongoError = 'La MONGODB_URI tiene un formato inválido';
+    else if (/ENOTFOUND|querySrv/i.test(msg)) mongoError = 'No se encontró el servidor de Mongo: revisa el host de la URI';
+    else mongoError = 'No se pudo conectar a MongoDB';
     console.error(mongoError, e.message);
   }
 }
@@ -182,7 +188,9 @@ app.get('/api/users', auth, soloGerencia, async (req, res) => {
   res.json({
     usuarios: users.map((u) => ({
       ...usuarioPublico(u),
-      restricciones: u.jornada === 'parcial' ? (porEmpleado[u.empleado] ? porEmpleado[u.empleado].dias : null) : undefined
+      restricciones: u.jornada === 'parcial' && porEmpleado[u.empleado]
+        ? { dias: porEmpleado[u.empleado].dias, desde: porEmpleado[u.empleado].desde || '' }
+        : (u.jornada === 'parcial' ? null : undefined)
     }))
   });
 });
@@ -295,18 +303,24 @@ app.delete('/api/requests/:id', auth, async (req, res) => {
 
 app.get('/api/restrictions/me', auth, async (req, res) => {
   const r = await db.collection('restrictions').findOne({ tienda: req.user.tienda, empleado: req.user.empleado });
-  res.json({ restricciones: r ? r.dias : null });
+  res.json({ restricciones: r ? r.dias : null, desde: r ? (r.desde || '') : '' });
 });
 
 app.put('/api/restrictions/me', auth, async (req, res) => {
   if (req.user.jornada !== 'parcial') return res.status(403).json({ error: 'Solo empleados parciales' });
   const dias = req.body.dias;
   if (!dias || typeof dias !== 'object') return res.status(400).json({ error: 'Faltan restricciones' });
+  const desde = fechaValida(req.body.desde) ? req.body.desde : new Date().toISOString().slice(0, 10);
   await db.collection('restrictions').updateOne(
     { tienda: req.user.tienda, empleado: req.user.empleado },
-    { $set: { tienda: req.user.tienda, empleado: req.user.empleado, dias, actualizada: new Date() } },
+    { $set: { tienda: req.user.tienda, empleado: req.user.empleado, dias, desde, actualizada: new Date() } },
     { upsert: true }
   );
+  return res.json({ ok: true, desde });
+});
+
+app.delete('/api/restrictions/me', auth, async (req, res) => {
+  await db.collection('restrictions').deleteOne({ tienda: req.user.tienda, empleado: req.user.empleado });
   return res.json({ ok: true });
 });
 
@@ -326,7 +340,7 @@ app.get('/api/week', auth, async (req, res) => {
   if (!fechaValida(semana)) return res.status(400).json({ error: 'Semana no válida' });
   const { users, shifts, week, restrictions, requests } = await datosSemana(req.user.tienda, semana);
   const publicado = !!(week && week.publicado);
-  const porRestriccion = Object.fromEntries(restrictions.map((r) => [r.empleado, r.dias]));
+  const porRestriccion = Object.fromEntries(restrictions.map((r) => [r.empleado, { dias: r.dias, desde: r.desde || '' }]));
   const personas = users
     .filter((u) => req.user.rol === 'gerencia' || u.empleado === req.user.empleado)
     .map((u) => {
@@ -366,7 +380,7 @@ app.post('/api/week/shift', auth, soloGerencia, async (req, res) => {
   if (user.jornada === 'parcial') {
     const r = await db.collection('restrictions').findOne({ tienda: req.user.tienda, empleado: user.empleado });
     if (r) {
-      const v = validarRestriccion({ dias: r.dias }, fecha, turno);
+      const v = validarRestriccion({ dias: r.dias, desde: r.desde || '' }, fecha, turno);
       if (!v.ok) return res.status(422).json({ error: v.error });
     }
   }
@@ -398,7 +412,7 @@ app.post('/api/week/copy', auth, soloGerencia, async (req, res) => {
   const users = await db.collection('users').find({ tienda: req.user.tienda }).toArray();
   const porEmpleado = Object.fromEntries(users.map((u) => [u.empleado, u]));
   const restrictions = await db.collection('restrictions').find({ tienda: req.user.tienda }).toArray();
-  const porRestriccion = Object.fromEntries(restrictions.map((r) => [r.empleado, r.dias]));
+  const porRestriccion = Object.fromEntries(restrictions.map((r) => [r.empleado, { dias: r.dias, desde: r.desde || '' }]));
   const delta = Math.round((Date.parse(hasta + 'T12:00:00Z') - Date.parse(desde + 'T12:00:00Z')) / 86400000);
   const omitidos = [];
   await db.collection('shifts').deleteMany({ tienda: req.user.tienda, semana: hasta });
@@ -406,7 +420,7 @@ app.post('/api/week/copy', auth, soloGerencia, async (req, res) => {
     const fecha = new Date(Date.parse(s.fecha + 'T12:00:00Z') + delta * 86400000).toISOString().slice(0, 10);
     const user = porEmpleado[s.empleado];
     if (user && user.jornada === 'parcial' && porRestriccion[s.empleado]) {
-      const v = validarRestriccion({ dias: porRestriccion[s.empleado] }, fecha, s);
+      const v = validarRestriccion(porRestriccion[s.empleado], fecha, s);
       if (!v.ok) {
         omitidos.push({ empleado: s.empleado, fecha, motivo: v.error });
         continue;
@@ -418,6 +432,92 @@ app.post('/api/week/copy', auth, soloGerencia, async (req, res) => {
     });
   }
   return res.json({ ok: true, copiados: origen.length - omitidos.length, omitidos });
+});
+
+
+async function reglasTienda(tienda) {
+  const doc = await db.collection('settings').findOne({ tienda });
+  return { ...REGLAS_BASE, ...((doc && doc.reglas) || {}) };
+}
+
+app.get('/api/week/reglas', auth, soloGerencia, async (req, res) => {
+  res.json({ reglas: await reglasTienda(req.user.tienda) });
+});
+
+app.put('/api/week/reglas', auth, soloGerencia, async (req, res) => {
+  const b = req.body || {};
+  const lista = (v) => (Array.isArray(v) ? v : String(v || '').split(',')).map((x) => texto(x, 80)).filter(Boolean).slice(0, 12);
+  const reglas = {
+    fija: texto(b.fija, 80) || REGLAS_BASE.fija,
+    salidaFija: b.salidaFija === '08:00' ? '08:00' : '07:00',
+    descansosFija: Math.max(0, Math.min(6, Number(b.descansosFija) || 2)),
+    cubren: lista(b.cubren),
+    cubrenSabado: lista(b.cubrenSabado)
+  };
+  await db.collection('settings').updateOne(
+    { tienda: req.user.tienda }, { $set: { tienda: req.user.tienda, reglas } }, { upsert: true }
+  );
+  return res.json({ ok: true, reglas });
+});
+
+app.post('/api/week/propuestas', auth, soloGerencia, async (req, res) => {
+  const semana = req.body.semana;
+  if (!fechaValida(semana)) return res.status(400).json({ error: 'Semana no válida' });
+  const { users, restrictions, requests } = await datosSemana(req.user.tienda, semana);
+  const fin = new Date(Date.parse(semana + 'T12:00:00Z') + 6 * 86400000).toISOString().slice(0, 10);
+  const eventos = await db.collection('events').find({ tienda: req.user.tienda, fecha: { $gte: semana, $lte: fin } }).toArray();
+  const porRestriccion = Object.fromEntries(restrictions.map((r) => [r.empleado, { dias: r.dias, desde: r.desde || '' }]));
+  const personas = users.map((u) => ({
+    empleado: u.empleado, nombre: u.nombre, jornada: u.jornada, rol: u.rol,
+    restricciones: u.jornada === 'parcial' ? (porRestriccion[u.empleado] || null) : null
+  }));
+  const propuestas = generarPropuestas({
+    semana, personas,
+    peticiones: requests.filter((p) => p.desde <= fin && p.hasta >= semana),
+    eventos,
+    reglas: req.body.reglas || await reglasTienda(req.user.tienda)
+  });
+  return res.json({ semana, propuestas });
+});
+
+app.post('/api/week/aplicar', auth, soloGerencia, async (req, res) => {
+  const { semana, turnos } = req.body;
+  if (!fechaValida(semana) || !turnos || typeof turnos !== 'object') {
+    return res.status(400).json({ error: 'Propuesta no válida' });
+  }
+  const { users, restrictions, requests } = await datosSemana(req.user.tienda, semana);
+  const porEmpleado = Object.fromEntries(users.map((u) => [u.empleado, u]));
+  const porRestriccion = Object.fromEntries(restrictions.map((r) => [r.empleado, { dias: r.dias, desde: r.desde || '' }]));
+  const errores = [];
+  const docs = [];
+  for (const [empleado, porFecha] of Object.entries(turnos)) {
+    const user = porEmpleado[empleado];
+    if (!user || !porFecha || typeof porFecha !== 'object') continue;
+    for (const [fecha, turno] of Object.entries(porFecha)) {
+      if (!fechaValida(fecha) || !turno || turno.tipo === 'descanso') continue;
+      if (!turnoValido(turno)) { errores.push(user.nombre + ' ' + fecha + ': turno no válido'); continue; }
+      if (user.jornada === 'parcial' && porRestriccion[empleado]) {
+        const v = validarRestriccion(porRestriccion[empleado], fecha, turno);
+        if (!v.ok) { errores.push(user.nombre + ' ' + fecha + ': ' + v.error); continue; }
+      }
+      const pidio = requests.some((p) => p.empleado === empleado && fecha >= p.desde && fecha <= p.hasta);
+      if (pidio) { errores.push(user.nombre + ' ' + fecha + ': día pedido libre'); continue; }
+      docs.push({
+        tienda: req.user.tienda, semana, empleado, fecha, tipo: turno.tipo,
+        inicio: turno.inicio || (TURNOS[turno.tipo] || {}).inicio || '',
+        fin: turno.fin || (TURNOS[turno.tipo] || {}).fin || ''
+      });
+    }
+  }
+  if (errores.length) return res.status(422).json({ error: errores.join(' '), errores });
+  await db.collection('shifts').deleteMany({ tienda: req.user.tienda, semana });
+  if (docs.length) await db.collection('shifts').insertMany(docs);
+  await db.collection('weeks').updateOne(
+    { tienda: req.user.tienda, semana },
+    { $set: { tienda: req.user.tienda, semana, publicado: false } },
+    { upsert: true }
+  );
+  return res.json({ ok: true, aplicados: docs.length });
 });
 
 app.get('*', (req, res) => {

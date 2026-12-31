@@ -1,6 +1,6 @@
 # Horarios de la semana
 
-Página para armar horarios semanales de tienda: gerencia y empleados con cuentas por número de tienda + número de empleado, peticiones de días libres/vacaciones, restricciones de parciales, turnos T1/T2/T3 u horario libre, topes de 46 h (completos) y 24 h (parciales), publicar/borrador, copiar semana anterior, descargar imagen y copiar texto.
+Página para armar horarios semanales de tienda: gerencia y empleados con cuentas por número de tienda + número de empleado, peticiones de días libres/vacaciones, restricciones de parciales, turnos T1/T2/T3 u horario libre, 46 h (completos) y mínimo/estándar de 24 h (parciales, pueden hacer más si hace falta cobertura), publicar/borrador, copiar semana anterior, descargar imagen y copiar texto.
 
 Stack: Node + Express + MongoDB (driver oficial). Sin Supabase.
 
@@ -8,6 +8,7 @@ Stack: Node + Express + MongoDB (driver oficial). Sin Supabase.
 
 - `server.js` — API y servidor del frontend
 - `lib/logic.js` — validación de restricciones y horas
+- `lib/propuestas.js` — motor de propuestas de horario y reglas fijas
 - `public/` — frontend (`index.html`, `app.js`, `styles.css`, `config.js`)
 - `tools/harness.cjs` — pruebas de la lógica
 - `render.yaml` — servicio de Render
@@ -101,6 +102,8 @@ El setup solo funciona si todavía no existe ninguna cuenta de gerencia. Despué
 ## Uso rápido
 
 - **Gerencia → Dashboard:** festivos de México, fechas importantes anotadas en **Fechas**, peticiones por aprobar/rechazar y peticiones de los próximos 7 días. Rechazar borra la petición.
-- **Gerencia → Horario:** toca una celda y elige Descanso, T1 6–14, T2 14–22, T3 22–6 o entrada/salida libre. Tope visual de 5 turnos T; totales en vivo contra 46/24 h con alertas. Publica cuando esté listo, copia la semana anterior, descarga la imagen o copia el texto.
+- **Gerencia → Horario:** clic en una celda rota T1→T2→T3→Descanso (salta lo que la restricción no permite); con el pincel T1/T2/T3/Descanso se arrastra para pintar varias celdas; el botón ⋯ abre entrada/salida libre. Copiar fila y copiar día pegan en otra persona/día, Deshacer regresa el cambio anterior y la fila de Cobertura muestra T1/T2/T3 y personas entre 12:00 y 20:00 por día. Tope visual de 5 turnos T; completos contra 46 h, parciales contra su mínimo de 24 h (arriba de 24 no es alerta). Publica cuando esté listo, copia la semana anterior, descarga la imagen o copia el texto.
+- **Proponer horario:** genera tres propuestas (Equilibrada, Menos horas extra de parciales, Más cobertura) y cada una muestra horas y descansos por persona, cobertura 12–20 y de noche por día, huecos y avisos de reglas que no se pudieron cumplir. Usar una la aplica como borrador editable, nunca se publica sola. Las propuestas respetan restricciones vigentes de parciales, peticiones aprobadas o pendientes, completos ≤46 h, parciales ≥24 h si se puede, al menos un descanso por persona y cobertura mínima de una persona todo el día, con objetivo de dos entre 12:00 y 20:00 (tres martes y viernes) y una de noche, dos si ese día hay evento en Fechas.
+- **Reglas fijas** (en Horario, se guardan por tienda): persona fija de noche —Erika por defecto—, entrada 22:00, salida 7:00 u 8:00, dos descansos por semana, quiénes cubren sus descansos (Julieta, Sandra, Rebeca) y quiénes cubren solo el sábado (José y Carlos, si su restricción lo permite). Si un nombre no existe en el equipo, la propuesta lo avisa sin inventar personas.
 - **Empleado:** ve su horario publicado, pide días libres/vacaciones y ve quién más ya pidió esas fechas.
-- **Parciales → Restricciones:** ellos mismos marcan por día qué turnos pueden laborar (Ninguno/Todos/T1/T2/T3) y si tienen restricción por hora (todo el día, solo esos turnos o solo ciertas horas desde–hasta). En el generador a gerencia solo le salen opciones dentro de esa restricción y el servidor rechaza lo que quede fuera, también al copiar la semana anterior. Si un parcial no las registra, se marca «sin registrar».
+- **Parciales → Restricciones:** ellos mismos marcan por día qué turnos pueden laborar (Ninguno/Todos/T1/T2/T3) y si tienen restricción por hora (todo el día, solo esos turnos o solo ciertas horas desde–hasta), y eligen desde qué fecha entran en vigor; antes de esa fecha no aplican y desde ahí aplican hasta que el parcial las quite con «Quitar mis restricciones». En el generador a gerencia solo le salen opciones dentro de esa restricción vigente y el servidor rechaza lo que quede fuera, también al copiar la semana anterior y al aplicar una propuesta. Si un parcial no las registra, se marca «sin registrar».
