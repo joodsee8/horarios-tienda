@@ -89,6 +89,7 @@ function usuarioPublico(u) {
   return {
     id: String(u._id), tienda: u.tienda, empleado: u.empleado, nombre: u.nombre,
     rol: u.rol, jornada: u.jornada, activo: u.activo !== false,
+    color: u.color || '', cumpleanos: u.cumpleanos || '',
     debeCambiarPassword: !!u.debeCambiarPassword
   };
 }
@@ -122,6 +123,17 @@ function texto(v, max) {
 
 function fechaValida(v) {
   return /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) && !Number.isNaN(Date.parse(v + 'T12:00:00Z'));
+}
+
+function colorValido(v) {
+  return /^#[0-9a-fA-F]{6}$/.test(String(v || '')) ? String(v).toLowerCase() : '';
+}
+
+function cumpleanosValido(v) {
+  const s = String(v || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s) && fechaValida(s)) return s.slice(5);
+  if (/^\d{2}-\d{2}$/.test(s) && fechaValida('2024-' + s)) return s;
+  return '';
 }
 
 app.get('/api/health', (req, res) => {
@@ -204,6 +216,7 @@ app.post('/api/users', auth, soloGerencia, async (req, res) => {
   const temporal = passwordTemporal();
   const doc = {
     tienda: req.user.tienda, empleado, nombre, rol, jornada, activo: true,
+    color: colorValido(req.body.color), cumpleanos: cumpleanosValido(req.body.cumpleanos),
     passwordHash: hashPassword(temporal), debeCambiarPassword: true, creado: new Date()
   };
   try {
@@ -220,6 +233,8 @@ app.patch('/api/users/:id', auth, soloGerencia, async (req, res) => {
   if (req.body.jornada !== undefined) cambios.jornada = req.body.jornada === 'parcial' ? 'parcial' : 'completo';
   if (req.body.rol !== undefined) cambios.rol = req.body.rol === 'gerencia' ? 'gerencia' : 'empleado';
   if (req.body.activo !== undefined) cambios.activo = !!req.body.activo;
+  if (req.body.color !== undefined) cambios.color = colorValido(req.body.color);
+  if (req.body.cumpleanos !== undefined) cambios.cumpleanos = cumpleanosValido(req.body.cumpleanos);
   const r = await db.collection('users').updateOne(
     { _id: new ObjectId(req.params.id), tienda: req.user.tienda }, { $set: cambios }
   );

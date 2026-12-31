@@ -40,3 +40,51 @@ td button { width: 100%; min-height: 42px; }
 #toast.show { opacity: 1; }
 .temp { font-size: 24px; font-weight: 800; letter-spacing: 1px; padding: 14px; background: #fff8e6; border: 1px dashed #c99700; border-radius: 10px; text-align: center; }
 @media (max-width: 640px) { h1 { font-size: 20px; } .wrap { padding: 14px 10px 40px; } }
+.leyenda { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.mini { display: inline-block; padding: 3px 9px; border-radius: 6px; font-size: 12px; font-weight: 700; border: 1px solid rgba(0,0,0,.18); }
+.mini.t1 { background: #8fce7a; }
+.mini.t2 { background: #e8b7e3; }
+.mini.t3 { background: #b49ae0; }
+.mini.libre { background: #a9d6f5; }
+.mini.vacaciones { background: #fdf3d8; }
+.mini.descanso { background: #111; color: #fff; }
+.punto { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 7px; border: 1px solid rgba(0,0,0,.25); vertical-align: -1px; }
+table.mapa { min-width: 1080px; border: 2px solid #9aa79f; font-size: 14px; }
+table.mapa th, table.mapa td { border: 1px solid #9aa79f; padding: 0; text-align: center; vertical-align: middle; }
+table.mapa .enc-fecha th { background: #fff; font-size: 17px; padding: 6px 4px; letter-spacing: .04em; }
+table.mapa .enc-fecha th:first-child { font-size: 12px; background: #f6c177; }
+table.mapa .enc-dia th { background: #d7e9f5; font-size: 12px; padding: 6px 4px; letter-spacing: .05em; }
+table.mapa .enc-dia th:nth-child(3) { background: #f6c177; }
+.mini-btn { width: auto; min-height: 0; padding: 2px 8px; font-size: 11px; border-radius: 6px; margin-top: 4px; background: rgba(255,255,255,.75); }
+td.cumple { font-size: 11px; font-weight: 700; letter-spacing: .04em; padding: 4px 6px; background: #fbfaf6; white-space: nowrap; }
+td.cumple-dia { font-weight: 700; padding: 4px 8px; background: #fbfaf6; }
+td.nombre-persona { text-align: left; padding: 8px 10px; min-width: 190px; }
+td.nombre-persona strong { font-size: 16px; }
+.persona-meta { font-size: 12px; color: rgba(0,0,0,.68); margin-top: 2px; }
+.persona-aviso { font-size: 12px; color: #7a4a00; font-weight: 650; }
+td.factor { font-weight: 700; background: #fbfaf6; padding: 4px 10px; }
+td.celda { position: relative; min-width: 104px; height: 58px; }
+td.turno-t1 { background: #8fce7a; }
+td.turno-t2 { background: #e8b7e3; }
+td.turno-t3 { background: #b49ae0; }
+td.turno-libre { background: #a9d6f5; }
+td.turno-vacaciones { background: #fdf3d8; }
+td.turno-dia-libre { background: #e3f0e8; }
+td.turno-descanso { background: #111; color: #fff; }
+.celda-btn { width: 100%; min-height: 58px; border: 0; border-radius: 0; background: transparent; display: grid; place-content: center; gap: 1px; padding: 6px 18px 6px 6px; color: inherit; }
+div.celda-btn { cursor: default; }
+.celda-txt { font-size: 17px; font-weight: 750; line-height: 1.1; }
+.celda-peticion { font-size: 12px; letter-spacing: .05em; }
+.celda-horas { font-size: 11px; opacity: .72; font-weight: 600; }
+.celda-libre { position: absolute; top: 2px; right: 2px; width: 20px; min-height: 20px; padding: 0; border: 0; border-radius: 50%; background: rgba(255,255,255,.55); font-size: 13px; line-height: 1; }
+td.turno-descanso .celda-libre { background: rgba(255,255,255,.22); color: #fff; }
+.celda-pidio { font-size: 10px; font-weight: 700; padding: 0 4px 4px; }
+td.horas-total { font-size: 19px; font-weight: 800; padding: 6px 8px; white-space: nowrap; background: #fbfaf6; }
+td.horas-total span { font-size: 11px; font-weight: 650; opacity: .7; }
+td.horas-ok { color: #075c40; }
+td.horas-mal { color: #8c1414; background: #fde3e3; }
+td.horas-falta { color: #7a4a00; background: #fff0d6; }
+tr.plantilla td { background: #eef4f0; font-weight: 800; letter-spacing: .05em; padding: 7px 10px; font-size: 13px; }
+tr.plantilla td:first-child { text-align: left; }
+tr.fila-cobertura td { padding: 7px 6px; background: #fff; }
+td.cobertura { font-size: 12px; }

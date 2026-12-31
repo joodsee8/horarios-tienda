@@ -161,7 +161,7 @@ function nav() {
     ? [['dashboard', 'Dashboard'], ['horario', 'Horario'], ['equipo', 'Equipo'], ['eventos', 'Fechas']]
     : [['inicio', 'Inicio'], ['mi-horario', 'Mi horario'], ['peticiones', 'Peticiones'], ...(usuario.jornada === 'parcial' ? [['restricciones', 'Restricciones']] : [])];
   return `<header class="top"><div class="wrap grid">
-    <div class="row spread"><div><h1>Horarios de la semana</h1><div class="muted">${esc(usuario.nombre)} · Tienda ${esc(usuario.tienda)} · ${usuario.rol === 'gerencia' ? 'Gerencia' : usuario.jornada === 'parcial' ? 'Parcial · mín. 24 h' : 'Completo 46 h'}</div></div>
+    <div class="row spread"><div><h1>Horarios de la semana</h1><div class="muted">${esc(usuario.nombre)} · Tienda ${esc(usuario.tienda)} · ${usuario.rol === 'gerencia' ? 'Gerencia' : usuario.jornada === 'parcial' ? 'Parcial · mín. 24 h' : 'Completo · 46 h exactas'}</div></div>
     <button id="salir">Salir</button></div>
     <nav class="row">${items.map(([id, txt]) => `<button data-vista="${id}" class="${vista === id ? 'active' : ''}">${txt}</button>`).join('')}</nav>
   </div></header>`;
@@ -249,6 +249,74 @@ function textoTurno(t) {
   return `${t.inicio}–${t.fin}`;
 }
 
+const MESES = ['ENERO', 'FEBRERO', 'MARZO', 'ABRIL', 'MAYO', 'JUNIO', 'JULIO', 'AGOSTO', 'SEPTIEMBRE', 'OCTUBRE', 'NOVIEMBRE', 'DICIEMBRE'];
+const COLORES_CONOCIDOS = {
+  july: '#8fce7a', julieta: '#8fce7a', rebeca: '#f2b8d8', yadira: '#c4e3ae',
+  erika: '#b49ae0', sandy: '#d9c48f', sandra: '#d9c48f', jose: '#a9d6f5', carlos: '#f0b49a'
+};
+const PALETA = ['#8fce7a', '#f2b8d8', '#c4e3ae', '#b49ae0', '#d9c48f', '#a9d6f5', '#f0b49a', '#9fd8cb', '#f5d76e', '#c9b8f0'];
+const COLORES_TURNO = {
+  T1: '#8fce7a', T2: '#e8b7e3', T3: '#b49ae0',
+  descanso: '#111111', libre: '#a9d6f5', vacaciones: '#fdf3d8', 'dia-libre': '#e3f0e8'
+};
+
+function nombreClave(nombre) {
+  return String(nombre || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim().split(' ')[0];
+}
+
+function colorPersona(p) {
+  if (p.color && /^#[0-9a-f]{6}$/i.test(p.color)) return p.color;
+  const conocido = COLORES_CONOCIDOS[nombreClave(p.nombre)];
+  if (conocido) return conocido;
+  const semilla = String(p.empleado || p.nombre || '');
+  let n = 0;
+  for (const c of semilla) n = (n * 31 + c.charCodeAt(0)) % 997;
+  return PALETA[n % PALETA.length];
+}
+
+function cumplePartes(p) {
+  const m = /^(?:\d{4}-)?(\d{2})-(\d{2})$/.exec(String(p.cumpleanos || ''));
+  if (!m) return ['', ''];
+  return [MESES[Number(m[1]) - 1] || '', String(Number(m[2]))];
+}
+
+function factorPersona(p) {
+  return p.jornada === 'parcial' ? '0.5' : '1';
+}
+
+function horaCorta(h) {
+  const [hh, mm] = String(h || '').split(':');
+  const n = Number(hh);
+  const sufijo = n < 12 ? 'am' : 'pm';
+  const hora = n % 12 === 0 ? 12 : n % 12;
+  return mm && mm !== '00' ? `${hora}:${mm}${sufijo}` : `${hora}${sufijo}`;
+}
+
+function claseCelda(t, pidio) {
+  if (t && TURNOS[t.tipo]) return 'turno-' + t.tipo.toLowerCase();
+  if (t && t.tipo === 'libre') return 'turno-libre';
+  if (pidio && pidio.length) return pidio[0].tipo === 'vacaciones' ? 'turno-vacaciones' : 'turno-dia-libre';
+  return 'turno-descanso';
+}
+
+function celdaInterior(t, pidio) {
+  if (t && TURNOS[t.tipo]) {
+    return `<span class="celda-txt">${t.tipo.toLowerCase()}</span><span class="celda-horas">${TURNOS[t.tipo]}</span>`;
+  }
+  if (t && t.tipo === 'libre') {
+    return `<span class="celda-txt">${horaCorta(t.inicio)}-${horaCorta(t.fin)}</span><span class="celda-horas">${esc(t.inicio)}–${esc(t.fin)}</span>`;
+  }
+  if (pidio && pidio.length) {
+    return `<span class="celda-txt celda-peticion">${pidio[0].tipo === 'vacaciones' ? 'VACACIONES' : 'DÍA LIBRE'}</span><span class="celda-horas">${esc(pidio[0].estado)}</span>`;
+  }
+  return '<span class="celda-txt">DESCANSO</span>';
+}
+
+function claseHoras(p) {
+  if (p.jornada === 'parcial') return p.resumen.horas >= 24 ? 'horas-ok' : 'horas-falta';
+  return p.resumen.horas === 46 ? 'horas-ok' : 'horas-mal';
+}
+
 
 function coberturaCelda(dias) {
   return dias.map((fecha) => {
@@ -268,7 +336,7 @@ function coberturaCelda(dias) {
       mediodia = Math.min(mediodia, rangos.filter(([a, b]) => a <= h && b > h).length);
     }
     const objetivo = [1, 4].includes((fechaLocal(fecha).getDay() + 6) % 7) ? 3 : 2;
-    return `<td><span class="badge">T1 ${cuenta('T1')}</span> <span class="badge">T2 ${cuenta('T2')}</span> <span class="badge">T3 ${cuenta('T3')}</span>
+    return `<td class="cobertura"><span class="mini t1">t1 ${cuenta('T1')}</span> <span class="mini t2">t2 ${cuenta('T2')}</span> <span class="mini t3">t3 ${cuenta('T3')}</span>
       <div class="${mediodia >= objetivo ? 'oktext' : 'alert'}">12–20: ${mediodia}/${objetivo}</div></td>`;
   }).join('');
 }
@@ -277,7 +345,7 @@ function panelPropuestas() {
   if (!propuestas.length) return '';
   return `<div class="grid grid2">${propuestas.map((prop, i) => `<article class="card grid">
     <div class="row spread"><h3>${esc(prop.nombre)}</h3><button class="primary" data-usar-propuesta="${i}">Usar esta</button></div>
-    <div>${prop.resumen.personas.map((x) => `<div>${esc(x.nombre)} · ${x.horas} h · ${x.descansos} descansos</div>`).join('')}</div>
+    <div>${prop.resumen.personas.map((x) => `<div><span class="punto" style="background:${colorPersona(x)}"></span>${esc(x.nombre)} · <strong class="${x.jornada === 'parcial' ? (x.horas >= 24 ? 'oktext' : 'alert') : (x.horas === 46 ? 'oktext' : 'alert')}">${x.horas} h</strong> · ${x.turnosT} T${x.horasLibres ? ' + ' + x.horasLibres + ' libres' : ''} · ${x.descansos} descansos</div>`).join('')}</div>
     <div class="muted">12–20 por día: ${prop.resumen.cobertura.map((c) => c.mediodia + '/' + c.objetivoMediodia).join(' · ')}</div>
     <div class="muted">Noche por día: ${prop.resumen.cobertura.map((c) => c.noche).join(' · ')}</div>
     ${prop.resumen.huecos.map((h) => `<div class="alert">${esc(h)}</div>`).join('')}
@@ -318,21 +386,27 @@ async function vistaHorario() {
       const pidio = semanaData.peticiones.some((x) => x.empleado === p.empleado && fecha >= x.desde && fecha <= x.hasta);
       if (t && pidio) alertas.push('Turno en día pedido libre: ' + fmtFecha(fecha));
     }
-    return `<tr>
-      <td><strong>${esc(p.nombre)}</strong><div class="muted">${p.jornada === 'parcial' ? 'Parcial' : 'Completo'} · ${p.resumen.horas}/${p.resumen.tope} h${p.jornada === 'parcial' ? ' mín.' : ''} · ${p.resumen.turnosT} T</div>
+    const [mesCumple, diaCumple] = cumplePartes(p);
+    return `<tr class="fila-persona">
+      <td class="cumple">${esc(mesCumple)}</td>
+      <td class="cumple-dia">${esc(diaCumple)}</td>
+      <td class="nombre-persona" style="background:${colorPersona(p)}"><strong>${esc(p.nombre)}</strong>
+      <div class="persona-meta">${p.jornada === 'parcial' ? 'Parcial · mín. 24 h' : 'Completo · 46 h exactas'} · ${p.resumen.turnosT} T${p.resumen.horasLibres ? ' + ' + p.resumen.horasLibres + ' libres' : ''}</div>
       ${p.jornada === 'parcial' && !p.restricciones ? '<span class="badge warn">restricciones sin registrar</span>' : ''}
-      ${(p.resumen.avisos || []).map((a) => `<div class="muted">${esc(a)}</div>`).join('')}
+      ${(p.resumen.avisos || []).map((a) => `<div class="persona-aviso">${esc(a)}</div>`).join('')}
       ${alertas.map((a) => `<div class="alert">${esc(a)}</div>`).join('')}
-      ${gerencia ? `<div class="row"><button data-copiar-fila="${esc(p.empleado)}">${copia && copia.tipo === 'fila' ? 'Pegar fila aquí' : 'Copiar fila'}</button></div>` : ''}</td>
+      ${gerencia ? `<div class="row"><button class="mini-btn" data-copiar-fila="${esc(p.empleado)}">${copia && copia.tipo === 'fila' ? 'Pegar fila aquí' : 'Copiar fila'}</button></div>` : ''}</td>
+      <td class="factor">${factorPersona(p)}</td>
       ${dias.map((fecha) => {
         const t = p.turnos[fecha];
         const pidio = semanaData.peticiones.filter((x) => x.empleado === p.empleado && fecha >= x.desde && fecha <= x.hasta);
-        return `<td>${gerencia
-          ? `<div class="row" style="flex-wrap:nowrap"><button data-turno="${esc(p.empleado)}|${fecha}">${esc(textoTurno(t))}</button><button data-libre="${esc(p.empleado)}|${fecha}" title="Horario libre">⋯</button></div>`
-          : `<strong>${esc(textoTurno(t))}</strong>`}
-          ${pidio.map((x) => `<div><span class="badge ${x.estado === 'aprobada' ? 'ok' : 'warn'}">${x.tipo === 'vacaciones' ? 'vacaciones' : 'día libre'} ${x.estado}</span></div>`).join('')}
+        return `<td class="celda ${claseCelda(t, pidio)}">${gerencia
+          ? `<button class="celda-btn" data-turno="${esc(p.empleado)}|${fecha}" title="${esc(textoTurno(t))}">${celdaInterior(t, pidio)}</button><button class="celda-libre" data-libre="${esc(p.empleado)}|${fecha}" title="Horario libre">⋯</button>`
+          : `<div class="celda-btn">${celdaInterior(t, pidio)}</div>`}
+          ${t && pidio.length ? pidio.map((x) => `<div class="celda-pidio">${x.tipo === 'vacaciones' ? 'vacaciones' : 'día libre'} ${esc(x.estado)}</div>`).join('') : ''}
         </td>`;
       }).join('')}
+      <td class="horas-total ${claseHoras(p)}">${p.resumen.horas}<span>/${p.jornada === 'parcial' ? '24 mín.' : '46'}</span></td>
     </tr>`;
   }).join('');
   const pinceles = [['rotar', 'Rotar'], ['T1', 'T1'], ['T2', 'T2'], ['T3', 'T3'], ['descanso', 'Descanso']];
@@ -356,10 +430,18 @@ async function vistaHorario() {
     </div>
     ${gerencia ? formReglas() : ''}
     ${gerencia ? panelPropuestas() : ''}
-    <div class="tablewrap"><table>
-      <thead><tr><th>Persona</th>${dias.map((f, i) => `<th>${DIAS_TXT[DIAS[i]]}<br>${fmtFecha(f)}${gerencia ? `<br><button data-copiar-dia="${f}">${copia && copia.tipo === 'dia' ? 'Pegar día aquí' : 'Copiar día'}</button>` : ''}</th>`).join('')}</tr></thead>
-      <tbody>${filas || '<tr><td colspan="8">Sin personas.</td></tr>'}
-      ${gerencia ? `<tr><td><strong>Cobertura</strong></td>${coberturaCelda(dias)}</tr>` : ''}</tbody>
+    <div class="leyenda">
+      <span class="mini t1">t1 6–14</span><span class="mini t2">t2 14–22</span><span class="mini t3">t3 22–6</span>
+      <span class="mini libre">libre</span><span class="mini vacaciones">vacaciones</span><span class="mini descanso">DESCANSO</span>
+    </div>
+    <div class="tablewrap"><table class="mapa">
+      <thead>
+        <tr class="enc-fecha"><th colspan="2">CUMPLEAÑOS</th><th></th><th></th>${dias.map((f) => `<th>${Number(f.slice(8))}</th>`).join('')}<th></th></tr>
+        <tr class="enc-dia"><th>MES</th><th>DÍA</th><th>NOMBRE</th><th></th>${dias.map((f, i) => `<th>${DIAS_TXT[DIAS[i]].toUpperCase()}${gerencia ? `<br><button class="mini-btn" data-copiar-dia="${f}">${copia && copia.tipo === 'dia' ? 'Pegar día aquí' : 'Copiar día'}</button>` : ''}</th>`).join('')}<th>HORAS</th></tr>
+      </thead>
+      <tbody>${filas || '<tr><td colspan="12">Sin personas.</td></tr>'}
+      <tr class="plantilla"><td colspan="3">PLANTILLA AUTORIZADA</td><td>${semanaData.personas.length}</td>${dias.map(() => '<td></td>').join('')}<td></td></tr>
+      ${gerencia ? `<tr class="fila-cobertura"><td colspan="4"><strong>Cobertura</strong></td>${coberturaCelda(dias)}<td></td></tr>` : ''}</tbody>
     </table></div>
   </section>`;
 }
@@ -476,35 +558,93 @@ function textoHorario() {
 function descargarImagen() {
   const dias = DIAS.map((_, i) => sumarDias(semana, i));
   const canvas = document.createElement('canvas');
-  canvas.width = 1500;
-  canvas.height = 170 + semanaData.personas.length * 76;
+  const anchoCumple = 150;
+  const anchoNombre = 250;
+  const anchoFactor = 56;
+  const anchoHoras = 92;
+  const x0 = 28;
+  const anchoDia = 132;
+  canvas.width = x0 * 2 + anchoCumple + anchoNombre + anchoFactor + anchoDia * 7 + anchoHoras;
+  canvas.height = 196 + semanaData.personas.length * 64 + 46;
   const c = canvas.getContext('2d');
   c.fillStyle = '#ffffff';
   c.fillRect(0, 0, canvas.width, canvas.height);
   c.fillStyle = '#17211c';
-  c.font = 'bold 34px system-ui';
-  c.fillText(`Horario del ${fmtFecha(semana)} al ${fmtFecha(sumarDias(semana, 6))}`, 36, 52);
-  const x0 = 36;
-  const anchoNombre = 270;
-  const anchoDia = (canvas.width - x0 * 2 - anchoNombre) / 7;
-  c.font = 'bold 20px system-ui';
-  dias.forEach((f, i) => c.fillText(DIAS_TXT[DIAS[i]].slice(0, 3) + ' ' + f.slice(8), x0 + anchoNombre + i * anchoDia + 8, 104));
-  semanaData.personas.forEach((p, fila) => {
-    const y = 140 + fila * 76;
-    c.strokeStyle = '#dbe3de';
-    c.strokeRect(x0, y, canvas.width - x0 * 2, 68);
+  c.font = 'bold 32px system-ui';
+  c.fillText(`Horario del ${fmtFecha(semana)} al ${fmtFecha(sumarDias(semana, 6))}`, x0, 48);
+  const xNombre = x0 + anchoCumple;
+  const xFactor = xNombre + anchoNombre;
+  const xDias = xFactor + anchoFactor;
+  const xHoras = xDias + anchoDia * 7;
+  const celda = (x, y, w, h, fondo, texto, colorTexto, fuente) => {
+    c.fillStyle = fondo;
+    c.fillRect(x, y, w, h);
+    c.strokeStyle = '#9aa79f';
+    c.strokeRect(x, y, w, h);
+    if (texto) {
+      c.fillStyle = colorTexto || '#17211c';
+      c.font = fuente || 'bold 17px system-ui';
+      c.textAlign = 'center';
+      c.fillText(texto, x + w / 2, y + h / 2 + 6);
+      c.textAlign = 'left';
+    }
+  };
+  let y = 72;
+  celda(x0, y, anchoCumple, 34, '#f6c177', 'CUMPLEAÑOS', '#17211c', 'bold 14px system-ui');
+  celda(xNombre, y, anchoNombre, 34, '#ffffff', '');
+  celda(xFactor, y, anchoFactor, 34, '#ffffff', '');
+  dias.forEach((f, i) => celda(xDias + i * anchoDia, y, anchoDia, 34, '#ffffff', String(Number(f.slice(8))), '#17211c', 'bold 19px system-ui'));
+  celda(xHoras, y, anchoHoras, 34, '#ffffff', '');
+  y += 34;
+  celda(x0, y, anchoCumple, 32, '#d7e9f5', 'MES · DÍA', '#17211c', 'bold 13px system-ui');
+  celda(xNombre, y, anchoNombre, 32, '#f6c177', 'NOMBRE', '#17211c', 'bold 14px system-ui');
+  celda(xFactor, y, anchoFactor, 32, '#d7e9f5', '');
+  dias.forEach((f, i) => celda(xDias + i * anchoDia, y, anchoDia, 32, '#d7e9f5', DIAS_TXT[DIAS[i]].toUpperCase(), '#17211c', 'bold 14px system-ui'));
+  celda(xHoras, y, anchoHoras, 32, '#d7e9f5', 'HORAS', '#17211c', 'bold 13px system-ui');
+  y += 32;
+  semanaData.personas.forEach((p) => {
+    const [mes, dia] = cumplePartes(p);
+    celda(x0, y, anchoCumple, 64, '#fbfaf6', mes ? mes + ' ' + dia : '', '#17211c', 'bold 14px system-ui');
+    celda(xNombre, y, anchoNombre, 64, colorPersona(p), '');
     c.fillStyle = '#17211c';
     c.font = 'bold 21px system-ui';
-    c.fillText(p.nombre.slice(0, 22), x0 + 10, y + 30);
-    c.font = '17px system-ui';
-    c.fillText(`${p.resumen.horas}/${p.resumen.tope} h${p.jornada === 'parcial' ? ' mín.' : ''}`, x0 + 10, y + 55);
+    c.fillText(p.nombre.slice(0, 24), xNombre + 12, y + 28);
+    c.font = '15px system-ui';
+    c.fillText(p.jornada === 'parcial' ? 'Parcial · mín. 24 h' : 'Completo · 46 h exactas', xNombre + 12, y + 50);
+    celda(xFactor, y, anchoFactor, 64, '#fbfaf6', factorPersona(p), '#17211c', 'bold 18px system-ui');
     dias.forEach((f, i) => {
-      const x = x0 + anchoNombre + i * anchoDia;
-      c.strokeRect(x, y, anchoDia, 68);
-      c.font = 'bold 19px system-ui';
-      c.fillText(textoTurno(p.turnos[f]), x + 8, y + 40);
+      const t = p.turnos[f];
+      const pidio = semanaData.peticiones.filter((x) => x.empleado === p.empleado && f >= x.desde && f <= x.hasta);
+      const clase = claseCelda(t, pidio).replace('turno-', '');
+      const fondo = COLORES_TURNO[clase] || '#ffffff';
+      let texto = 'DESCANSO';
+      if (t && TURNOS[t.tipo]) texto = t.tipo.toLowerCase();
+      else if (t && t.tipo === 'libre') texto = horaCorta(t.inicio) + '-' + horaCorta(t.fin);
+      else if (pidio.length) texto = pidio[0].tipo === 'vacaciones' ? 'VACACIONES' : 'DÍA LIBRE';
+      celda(xDias + i * anchoDia, y, anchoDia, 64, fondo, texto,
+        clase === 'descanso' ? '#ffffff' : '#17211c',
+        texto.length > 8 ? 'bold 14px system-ui' : 'bold 20px system-ui');
+      if (t && TURNOS[t.tipo]) {
+        c.fillStyle = 'rgba(0,0,0,.65)';
+        c.font = '600 13px system-ui';
+        c.textAlign = 'center';
+        c.fillText(TURNOS[t.tipo], xDias + i * anchoDia + anchoDia / 2, y + 52);
+        c.textAlign = 'left';
+      }
     });
+    const ok = p.jornada === 'parcial' ? p.resumen.horas >= 24 : p.resumen.horas === 46;
+    celda(xHoras, y, anchoHoras, 64, ok ? '#fbfaf6' : '#fde3e3',
+      p.resumen.horas + '/' + (p.jornada === 'parcial' ? '24' : '46'),
+      ok ? '#075c40' : '#8c1414', 'bold 20px system-ui');
+    y += 64;
   });
+  celda(x0, y, anchoCumple + anchoNombre, 40, '#eef4f0', '');
+  c.fillStyle = '#17211c';
+  c.font = 'bold 16px system-ui';
+  c.fillText('PLANTILLA AUTORIZADA', x0 + 12, y + 26);
+  celda(xFactor, y, anchoFactor, 40, '#eef4f0', String(semanaData.personas.length), '#17211c', 'bold 18px system-ui');
+  dias.forEach((f, i) => celda(xDias + i * anchoDia, y, anchoDia, 40, '#eef4f0', ''));
+  celda(xHoras, y, anchoHoras, 40, '#eef4f0', '');
   const a = document.createElement('a');
   a.download = 'horario-' + semana + '.png';
   a.href = canvas.toDataURL('image/png');
@@ -533,14 +673,23 @@ function vistaEquipo() {
         <label>Nombre<input name="nombre" required></label>
         <label>Número de empleado<input name="empleado" required></label>
         <label>Rol<select name="rol"><option value="empleado">Empleado</option><option value="gerencia">Gerencia</option></select></label>
-        <label>Jornada<select name="jornada"><option value="completo">Completo · 46 h</option><option value="parcial">Parcial · mín. 24 h</option></select></label>
+        <label>Jornada<select name="jornada"><option value="completo">Completo · 46 h exactas</option><option value="parcial">Parcial · mín. 24 h</option></select></label>
+        <label>Cumpleaños<input name="cumpleanos" type="date"></label>
+        <label>Color en el mapa<input name="color" type="color" value="#8fce7a"></label>
       </div>
       <button class="primary">Crear cuenta</button>
       <div id="temporal"></div>
     </form>
     <div class="grid grid2">${usuarios.map((u) => `<article class="card grid">
-      <div class="row spread"><strong>${esc(u.nombre)}</strong><span class="badge">${u.rol === 'gerencia' ? 'Gerencia' : u.jornada === 'parcial' ? 'Parcial · mín. 24 h' : 'Completo 46 h'}</span></div>
-      <div class="muted">Empleado ${esc(u.empleado)}${u.activo ? '' : ' · desactivada'}</div>
+      <div class="row spread" style="background:${colorPersona(u)};margin:-16px -16px 0;padding:12px 16px;border-radius:14px 14px 0 0"><strong>${esc(u.nombre)}</strong><span class="badge">${u.rol === 'gerencia' ? 'Gerencia' : u.jornada === 'parcial' ? 'Parcial · mín. 24 h' : 'Completo · 46 h exactas'}</span></div>
+      <div class="muted">Empleado ${esc(u.empleado)}${u.activo ? '' : ' · desactivada'}${cumplePartes(u)[0] ? ' · Cumpleaños ' + cumplePartes(u)[0] + ' ' + cumplePartes(u)[1] : ''}</div>
+      <details><summary>Color y cumpleaños</summary>
+        <div class="grid grid2" style="margin-top:10px">
+          <label>Color<input type="color" id="color-${u.id}" value="${colorPersona(u)}"></label>
+          <label>Cumpleaños<input type="date" id="cumple-${u.id}" value="${u.cumpleanos ? '2000-' + u.cumpleanos : ''}"></label>
+        </div>
+        <button data-guardar-persona="${u.id}" style="margin-top:10px">Guardar color y cumpleaños</button>
+      </details>
       ${resumenRestricciones(u)}
       <div class="row">
         <button data-reset="${u.id}">Nueva contraseña temporal</button>
@@ -688,7 +837,11 @@ function enlazar() {
       const turno = pincel === 'rotar' ? siguienteTurno(persona, fecha) : { tipo: pincel };
       if (!opcionesTurno(persona, fecha).includes(turno.tipo)) return toast('Fuera de sus restricciones');
       if (await guardarTurno(empleado, fecha, turno, true)) {
-        b.textContent = textoTurno(turno.tipo === 'descanso' ? null : turno);
+        const t = turno.tipo === 'descanso' ? null : turno;
+        b.innerHTML = celdaInterior(t, []);
+        b.title = textoTurno(t);
+        const td = b.closest('td');
+        if (td) td.className = 'celda ' + claseCelda(t, []);
       }
     };
     b.onpointerdown = (e) => { e.preventDefault(); pintando = true; pintarCelda(); };
@@ -789,6 +942,18 @@ function enlazar() {
       const [id, activo] = b.dataset.activo.split('|');
       await api('/api/users/' + id, { method: 'PATCH', body: { activo: activo === '1' } });
       await cargarBase();
+      pintar();
+    };
+  });
+  document.querySelectorAll('[data-guardar-persona]').forEach((b) => {
+    b.onclick = async () => {
+      const id = b.dataset.guardarPersona;
+      await api('/api/users/' + id, { method: 'PATCH', body: {
+        color: document.getElementById('color-' + id).value,
+        cumpleanos: document.getElementById('cumple-' + id).value
+      } });
+      await cargarBase();
+      toast('Guardado');
       pintar();
     };
   });

@@ -40,6 +40,16 @@ assert.ok(corto.avisos.some((a) => a.includes('24 h')));
 const seisT = resumenSemana('completo', Array.from({ length: 6 }, () => ({ tipo: 'T1' })));
 assert.ok(seisT.alertas.some((a) => a.includes('5 turnos T')));
 
+const cortoCompleto = resumenSemana('completo', [{ tipo: 'T1' }, { tipo: 'T1' }, { tipo: 'T1' }, { tipo: 'T1' }, { tipo: 'T1' }]);
+assert.equal(cortoCompleto.horas, 40);
+assert.ok(cortoCompleto.alertas.some((a) => a.includes('Faltan 6 h para las 46 h exactas')));
+const pasadoCompleto = resumenSemana('completo', [
+  { tipo: 'T1' }, { tipo: 'T1' }, { tipo: 'T1' }, { tipo: 'T1' }, { tipo: 'T1' },
+  { tipo: 'libre', inicio: '09:00', fin: '17:00' }
+]);
+assert.equal(pasadoCompleto.horas, 48);
+assert.ok(pasadoCompleto.alertas.some((a) => a.includes('Sobran 2 h de las 46 h exactas')));
+
 
 const futura = { ...restricciones, desde: '2027-02-01' };
 assert.equal(validarRestriccion(futura, '2027-01-04', { tipo: 'T3' }).ok, true);
@@ -90,7 +100,15 @@ for (const prop of propuestas) {
   }
   assert.ok(fechas.length > 0);
   for (const x of prop.resumen.personas) {
-    if (x.jornada !== 'parcial') assert.ok(x.horas <= 46, x.nombre + ' ' + x.horas);
+    if (x.jornada !== 'parcial') {
+      assert.equal(x.horas, 46, prop.nombre + ' ' + x.nombre + ' ' + x.horas);
+      if (x.nombre !== 'Erika') {
+        assert.equal(x.turnosT, 5, prop.nombre + ' ' + x.nombre + ' turnos T');
+        assert.equal(x.horasLibres, 6, prop.nombre + ' ' + x.nombre + ' horas libres');
+      }
+    } else {
+      assert.ok(x.horas >= 24, prop.nombre + ' ' + x.nombre + ' ' + x.horas);
+    }
   }
 }
 const sinErika = generarPropuestas({ semana: '2027-01-04', personas: equipo.slice(1), peticiones: [], eventos: [] });
