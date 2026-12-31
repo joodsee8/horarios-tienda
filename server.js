@@ -3,7 +3,10 @@ const cors = require('cors');
 const crypto = require('crypto');
 const path = require('path');
 const { MongoClient, ObjectId } = require('mongodb');
-const { TURNOS, DIAS, validarRestriccion, normalizarRestricciones, resumenSemana, horasTurno, enOperacion } = require('./lib/logic');
+const {
+  TURNOS, DIAS, validarRestriccion, normalizarRestricciones, resumenSemana,
+  horasTurno, enOperacion, validarCandidatoReglasDuras, violacionesReglasDuras
+} = require('./lib/logic');
 const { REGLAS_BASE, generarPropuestas } = require('./lib/propuestas');
 
 const app = express();
@@ -402,6 +405,24 @@ function turnoValido(turno) {
   return turno.tipo === 'libre' && horasTurno(turno) > 0 && horasTurno(turno) <= 16;
 }
 
+function sumarDiasFecha(fecha, n) {
+  return new Date(Date.parse(fecha + 'T12:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+}
+
+async function contextoBorde(tienda, semana) {
+  const fin = sumarDiasFecha(semana, 6);
+  const docs = await db.collection('shifts').find({
+    tienda, fecha: { $gte: sumarDiasFecha(semana, -2), $lte: sumarDiasFecha(semana, 8) }
+  }).toArray();
+  const contexto = {};
+  for (const doc of docs) {
+    if (doc.fecha >= semana && doc.fecha <= fin) continue;
+    if (!contexto[doc.empleado]) contexto[doc.empleado] = [];
+    contexto[doc.empleado].push({ fecha: doc.fecha, turno: { tipo: doc.tipo, inicio: doc.inicio, fin: doc.fin } });
+  }
+  return contexto;
+}
+
 app.post('/api/week/shift', auth, soloGerencia, async (req, res) => {
   const { semana, fecha, empleado, turno } = req.body;
   if (!fechaValida(semana) || !fechaValida(fecha) || !fechaEnSemana(semana, fecha) || !turnoValido(turno)) {
@@ -416,6 +437,17 @@ app.post('/api/week/shift', auth, soloGerencia, async (req, res) => {
       const v = validarRestriccion({ dias: r.dias, desde: r.desde || '' }, fecha, turno);
       if (!v.ok) return res.status(422).json({ error: v.error });
     }
+  }
+  if (turno.tipo !== 'descanso') {
+    const cercanos = await db.collection('shifts').find({
+      tienda: req.user.tienda, empleado: user.empleado,
+      fecha: { $gte: sumarDiasFecha(fecha, -2), $lte: sumarDiasFecha(fecha, 2) }
+    }).toArray();
+    const existentes = cercanos
+      .filter((doc) => doc.fecha !== fecha)
+      .map((doc) => ({ fecha: doc.fecha, turno: { tipo: doc.tipo, inicio: doc.inicio, fin: doc.fin } }));
+    const dura = validarCandidatoReglasDuras(existentes, fecha, turno);
+    if (!dura.ok) return res.status(422).json({ error: dura.error });
   }
   const filtro = { tienda: req.user.tienda, semana, empleado: user.empleado, fecha };
   if (turno.tipo === 'descanso') {
@@ -449,6 +481,8 @@ app.post('/api/week/copy', auth, soloGerencia, async (req, res) => {
   const requests = await db.collection('requests').find({ tienda: req.user.tienda }).toArray();
   const delta = Math.round((Date.parse(hasta + 'T12:00:00Z') - Date.parse(desde + 'T12:00:00Z')) / 86400000);
   const omitidos = [];
+  origen.sort((a, b) => a.fecha.localeCompare(b.fecha) || String(a.empleado).localeCompare(String(b.empleado)));
+  const acumulados = await contextoBorde(req.user.tienda, hasta);
   const fueraCopia = users.filter((u) => !enOperacion(u)).map((u) => u.empleado);
   await db.collection('shifts').deleteMany({ tienda: req.user.tienda, semana: hasta, empleado: { $nin: fueraCopia } });
   for (const s of origen) {
@@ -470,6 +504,13 @@ app.post('/api/week/copy', auth, soloGerencia, async (req, res) => {
         continue;
       }
     }
+    const dura = validarCandidatoReglasDuras(acumulados[s.empleado] || [], fecha, s);
+    if (!dura.ok) {
+      omitidos.push({ empleado: s.empleado, fecha, motivo: dura.error });
+      continue;
+    }
+    if (!acumulados[s.empleado]) acumulados[s.empleado] = [];
+    acumulados[s.empleado].push({ fecha, turno: { tipo: s.tipo, inicio: s.inicio, fin: s.fin } });
     await db.collection('shifts').insertOne({
       tienda: req.user.tienda, semana: hasta, empleado: s.empleado, fecha,
       tipo: s.tipo, inicio: s.inicio, fin: s.fin
@@ -520,7 +561,8 @@ app.post('/api/week/propuestas', auth, soloGerencia, async (req, res) => {
     semana, personas,
     peticiones: requests.filter((p) => p.desde <= fin && p.hasta >= semana),
     eventos,
-    reglas: req.body.reglas || await reglasTienda(req.user.tienda)
+    reglas: req.body.reglas || await reglasTienda(req.user.tienda),
+    contexto: await contextoBorde(req.user.tienda, semana)
   });
   return res.json({ semana, propuestas });
 });
@@ -558,6 +600,21 @@ app.post('/api/week/aplicar', auth, soloGerencia, async (req, res) => {
         inicio: turno.inicio || (TURNOS[turno.tipo] || {}).inicio || '',
         fin: turno.fin || (TURNOS[turno.tipo] || {}).fin || ''
       });
+    }
+  }
+  const contexto = await contextoBorde(req.user.tienda, semana);
+  for (const user of users) {
+    if (!enOperacion(user)) continue;
+    const propios = docs.filter((d) => d.empleado === user.empleado);
+    if (!propios.length) continue;
+    const lista = [
+      ...(contexto[user.empleado] || []),
+      ...propios.map((d) => ({ fecha: d.fecha, turno: { tipo: d.tipo, inicio: d.inicio, fin: d.fin } }))
+    ];
+    for (const violacion of violacionesReglasDuras(lista)) {
+      if (violacion.fechas.some((fecha) => fechaEnSemana(semana, fecha))) {
+        errores.push(user.nombre + ' ' + violacion.fecha + ': ' + violacion.error);
+      }
     }
   }
   if (errores.length) return res.status(422).json({ error: errores.join(' '), errores });

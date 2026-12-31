@@ -296,7 +296,7 @@ function rangoTurnoFront(turno) {
   return null;
 }
 
-function turnoPermitido(persona, fecha, turno) {
+function turnoPermitidoRestriccion(persona, fecha, turno) {
   if (!turno || turno.tipo === 'descanso') return true;
   const dia = diaRestriccion(persona, fecha);
   if (!dia) return true;
@@ -314,13 +314,71 @@ function turnoPermitido(persona, fecha, turno) {
   return TURNOS[turno.tipo] !== undefined && turnos.includes(turno.tipo);
 }
 
+function intervaloFront(fecha, turno) {
+  const r = rangoTurnoFront(turno);
+  if (!r) return null;
+  const base = Math.round(Date.parse(fecha + 'T12:00:00Z') / 86400000) * 1440;
+  return [base + r[0], base + r[1]];
+}
+
+function erroresSecuenciaFront(turnos) {
+  const lista = Object.entries(turnos || {})
+    .filter(([, turno]) => turno && turno.tipo !== 'descanso')
+    .map(([fecha, turno]) => ({ fecha, turno, intervalo: intervaloFront(fecha, turno) }))
+    .filter((x) => x.intervalo)
+    .sort((a, b) => a.intervalo[0] - b.intervalo[0]);
+  const errores = [];
+  for (const x of lista) {
+    const fin = ((x.intervalo[1] % 1440) + 1440) % 1440;
+    if (fin > 1320 || fin < 360) {
+      errores.push({ fecha: x.fecha, fechas: [x.fecha], error: 'Salida entre 22:00 y 6:00 no permitida por transporte.' });
+    }
+  }
+  for (let i = 1; i < lista.length; i++) {
+    if (lista[i].intervalo[0] - lista[i - 1].intervalo[1] < 480) {
+      errores.push({
+        fecha: lista[i].fecha, fechas: [lista[i - 1].fecha, lista[i].fecha],
+        error: lista[i - 1].turno.tipo === 'T3' && lista[i].turno.tipo === 'T1'
+          ? 'T3 y T1 al día siguiente son 16 h seguidas.'
+          : 'Menos de 8 h de descanso entre turnos.'
+      });
+    }
+  }
+  for (let i = 2; i < lista.length; i++) {
+    const descanso1 = lista[i - 1].intervalo[0] - lista[i - 2].intervalo[1];
+    const descanso2 = lista[i].intervalo[0] - lista[i - 1].intervalo[1];
+    if (descanso1 === 480 && descanso2 === 480) {
+      const tipos = lista.slice(i - 2, i + 1).map((x) => x.turno.tipo).join(',');
+      errores.push({
+        fecha: lista[i].fecha, fechas: lista.slice(i - 2, i + 1).map((x) => x.fecha),
+        error: tipos === 'T3,T2,T1'
+          ? 'T3, T2 y T1 seguidos dejan solo 8 h de descanso.'
+          : 'Tres turnos seguidos con solo 8 h de descanso entre cada uno.'
+      });
+    }
+  }
+  return errores;
+}
+
+function motivoTurno(persona, fecha, turno, mapa) {
+  if (!turno || turno.tipo === 'descanso') return null;
+  if (!turnoPermitidoRestriccion(persona, fecha, turno)) return 'Fuera de sus restricciones de ese día';
+  const turnos = { ...(mapa || persona.turnos || {}), [fecha]: turno };
+  const error = erroresSecuenciaFront(turnos).find((x) => x.fechas.includes(fecha));
+  return error ? error.error : null;
+}
+
+function turnoPermitido(persona, fecha, turno, mapa) {
+  return !motivoTurno(persona, fecha, turno, mapa);
+}
+
 function opcionesTurno(persona, fecha) {
   const base = ['descanso', 'T1', 'T2', 'T3', 'libre'];
   const dia = diaRestriccion(persona, fecha);
   if (!dia) return base;
   return base.filter((t) => t === 'descanso' || t === 'libre'
-    ? turnoPermitido(persona, fecha, t === 'libre' ? { tipo: 'libre', inicio: dia.desde || '09:00', fin: dia.hasta || '15:00' } : { tipo: t })
-    : turnoPermitido(persona, fecha, { tipo: t }));
+    ? turnoPermitidoRestriccion(persona, fecha, t === 'libre' ? { tipo: 'libre', inicio: dia.desde || '09:00', fin: dia.hasta || '15:00' } : { tipo: t })
+    : turnoPermitidoRestriccion(persona, fecha, { tipo: t }));
 }
 
 function textoTurno(t) {
@@ -409,13 +467,10 @@ function coberturaCelda(dias) {
       if (b <= a) b += 24;
       return [a, b];
     });
-    let mediodia = 99;
-    for (let h = 12; h < 20; h += 0.5) {
-      mediodia = Math.min(mediodia, rangos.filter(([a, b]) => a <= h && b > h).length);
-    }
+    const mediodia = rangos.filter(([a, b]) => a < 20 && b > 12).length;
     const objetivo = [1, 4].includes((fechaLocal(fecha).getDay() + 6) % 7) ? 3 : 2;
     return `<td class="cobertura"><span class="mini">t1 ${cuenta('T1')}</span> <span class="mini">t2 ${cuenta('T2')}</span> <span class="mini">t3 ${cuenta('T3')}</span>
-      <div class="${mediodia >= objetivo ? 'oktext' : 'alert'}">12–20: ${mediodia}/${objetivo}</div></td>`;
+      <div class="${mediodia >= objetivo ? 'oktext' : 'alert'}">12–20: ${mediodia}/${objetivo} · t2 ${cuenta('T2')}</div></td>`;
   }).join('');
 }
 
@@ -454,13 +509,13 @@ function panelPropuestas() {
     const parciales = personas.filter((x) => x.jornada === 'parcial');
     const completosOk = completos.filter((x) => x.horas === 46).length;
     const parcialesOk = parciales.filter((x) => x.horas >= 24).length;
-    const coberturaMin = Math.min(...prop.resumen.cobertura.map((c) => c.mediodia));
+    const diasMediodiaOk = prop.resumen.cobertura.filter((c) => c.mediodia >= c.objetivoMediodia).length;
     return `<article class="card grid propuesta">
     <h3>${esc(prop.nombre)}</h3>
     <div class="resumen-chips">
       <span class="chip ${completosOk === completos.length ? 'chip-ok' : 'chip-mal'}">Completos 46 h: ${completosOk}/${completos.length}</span>
       <span class="chip ${parcialesOk === parciales.length ? 'chip-ok' : 'chip-mal'}">Parciales 24+: ${parcialesOk}/${parciales.length}</span>
-      <span class="chip">12–20 mínimo: ${coberturaMin}</span>
+      <span class="chip ${diasMediodiaOk === 7 ? 'chip-ok' : 'chip-mal'}">12–20 cumple: ${diasMediodiaOk}/7 días</span>
       <span class="chip ${prop.resumen.huecos.length ? 'chip-mal' : 'chip-ok'}">${prop.resumen.huecos.length ? prop.resumen.huecos.length + ' hueco(s)' : 'Sin huecos'}</span>
     </div>
     ${miniMapa(prop, personas)}
@@ -468,7 +523,7 @@ function panelPropuestas() {
     ${prop.resumen.avisos.map((a) => `<div class="muted">${esc(a)}</div>`).join('')}
     <details><summary>Detalle por persona</summary>
     <div class="grid" style="gap:4px;margin-top:8px">${personas.map((x) => `<div style="background:${colorPersona(x)};padding:8px 10px;border-radius:8px">${esc(x.nombre)} · <strong class="${x.jornada === 'parcial' ? (x.horas >= 24 ? 'oktext' : 'alert') : (x.horas === 46 ? 'oktext' : 'alert')}">${x.horas} h</strong> · ${x.turnosT} T${x.horasLibres ? ' + ' + x.horasLibres + ' libres' : ''} · ${x.descansos} descansos</div>`).join('')}</div>
-    <div class="muted" style="margin-top:8px">12–20 por día: ${prop.resumen.cobertura.map((c) => c.mediodia + '/' + c.objetivoMediodia).join(' · ')}</div>
+    <div class="muted" style="margin-top:8px">12–20 por día (t2 primero, cuenta todo turno que se traslape): ${prop.resumen.cobertura.map((c, i) => DIAS_TXT[DIAS[i]].slice(0, 3) + ' ' + c.mediodia + '/' + c.objetivoMediodia + ' · t2 ' + (c.mediodiaT2 ?? personas.filter((x) => (prop.turnos[x.empleado] || {})[c.fecha]?.tipo === 'T2').length)).join(' · ')}</div>
     <div class="muted">Noche por día: ${prop.resumen.cobertura.map((c) => c.noche).join(' · ')}</div>
     </details>
     <button class="primary grande usar-propuesta" data-usar-propuesta="${i}">Usar esta propuesta</button>
@@ -504,6 +559,7 @@ async function vistaHorario() {
   }
   const filas = semanaData.personas.map((p) => {
     const alertas = [...p.resumen.alertas];
+    erroresSecuenciaFront(p.turnos).forEach((e) => alertas.push(e.error + ' ' + fmtFecha(e.fecha)));
     for (const fecha of dias) {
       const t = p.turnos[fecha];
       const pidio = semanaData.peticiones.some((x) => x.empleado === p.empleado && fecha >= x.desde && fecha <= x.hasta);
@@ -540,6 +596,7 @@ async function vistaHorario() {
     const t = p.turnos[fechaSel];
     const pidio = semanaData.peticiones.filter((x) => x.empleado === p.empleado && fechaSel >= x.desde && fechaSel <= x.hasta);
     const alertas = [...p.resumen.alertas];
+    erroresSecuenciaFront(p.turnos).forEach((e) => alertas.push(e.error + ' ' + fmtFecha(e.fecha)));
     if (t && pidio.length) alertas.push('Turno en día pedido libre');
     return `<article class="tarjeta-persona" style="background:${colorPersona(p)}">
       <div class="tarjeta-cabeza">
@@ -633,15 +690,15 @@ function abrirTurno(empleado, fecha) {
         bg.querySelector('#formLibre').hidden = false;
         return;
       }
-      await guardarTurno(empleado, fecha, { tipo: b.dataset.opcion });
-      cerrar();
+      if (await guardarTurno(empleado, fecha, { tipo: b.dataset.opcion })) cerrar();
     };
   });
   bg.querySelector('#formLibre').onsubmit = async (e) => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
     const turno = { tipo: 'libre', inicio: f.inicio, fin: f.fin };
-    if (!turnoPermitido(persona, fecha, turno)) return toast('Fuera de sus restricciones de ese día');
+    const motivo = motivoTurno(persona, fecha, turno);
+    if (motivo) return toast(motivo);
     if (await guardarTurno(empleado, fecha, turno)) cerrar();
   };
 }
@@ -664,6 +721,12 @@ function snapshotTurnos() {
 }
 
 async function guardarTurno(empleado, fecha, turno, sinRepintar) {
+  const personaPrevia = semanaData.personas.find((p) => p.empleado === empleado);
+  const motivo = personaPrevia ? motivoTurno(personaPrevia, fecha, turno) : null;
+  if (motivo) {
+    toast(motivo);
+    return false;
+  }
   try {
     pilaDeshacer.push(snapshotTurnos());
     await api('/api/week/shift', { method: 'POST', body: { semana, fecha, empleado, turno } });
@@ -684,10 +747,11 @@ function filtrarTurnos(turnos) {
   const limpios = {};
   for (const persona of semanaData.personas) {
     limpios[persona.empleado] = {};
-    for (const [fecha, turno] of Object.entries(turnos[persona.empleado] || {})) {
+    const entradas = Object.entries(turnos[persona.empleado] || {}).sort(([a], [b]) => a.localeCompare(b));
+    for (const [fecha, turno] of entradas) {
       const pidio = semanaData.peticiones.some((x) => x.empleado === persona.empleado && fecha >= x.desde && fecha <= x.hasta);
       if (!turno || turno.tipo === 'descanso') continue;
-      if (pidio || !turnoPermitido(persona, fecha, turno)) { omitidos++; continue; }
+      if (pidio || motivoTurno(persona, fecha, turno, limpios[persona.empleado])) { omitidos++; continue; }
       limpios[persona.empleado][fecha] = turno;
     }
   }
@@ -700,7 +764,7 @@ async function aplicarTurnos(turnos) {
   try {
     await api('/api/week/aplicar', { method: 'POST', body: { semana, turnos: limpios } });
     propuestas = [];
-    toast(omitidos ? `Aplicado como borrador; ${omitidos} turno(s) omitidos por restricciones o peticiones` : 'Aplicado como borrador');
+    toast(omitidos ? `Aplicado como borrador; ${omitidos} turno(s) omitidos por restricciones, descanso, transporte o peticiones` : 'Aplicado como borrador');
     pintar();
   } catch (e) {
     pilaDeshacer.pop();
@@ -1020,7 +1084,7 @@ function enlazar() {
   if (copiar) copiar.onclick = async () => {
     try {
       const data = await api('/api/week/copy', { method: 'POST', body: { desde: sumarDias(semana, -7), hasta: semana } });
-      toast(data.omitidos.length ? `Copiados ${data.copiados}; omitidos ${data.omitidos.length} por restricciones o peticiones` : 'Semana copiada');
+      toast(data.omitidos.length ? `Copiados ${data.copiados}; omitidos ${data.omitidos.length} por restricciones, descanso, transporte o peticiones` : 'Semana copiada');
       pintar();
     } catch (e) { toast(e.message); }
   };
@@ -1037,7 +1101,8 @@ function enlazar() {
     const pintarCelda = async () => {
       const persona = semanaData.personas.find((p) => p.empleado === empleado);
       const turno = pincel === 'rotar' ? siguienteTurno(persona, fecha) : { tipo: pincel };
-      if (!turnoPermitido(persona, fecha, turno)) return toast('Fuera de sus restricciones');
+      const motivo = motivoTurno(persona, fecha, turno);
+      if (motivo) return toast(motivo);
       if (await guardarTurno(empleado, fecha, turno, true)) {
         const t = turno.tipo === 'descanso' ? null : turno;
         document.querySelectorAll(`[data-turno="${empleado}|${fecha}"]`).forEach((el) => {
