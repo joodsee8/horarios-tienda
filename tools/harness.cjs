@@ -127,22 +127,22 @@ assert.equal(corte620([
 assert.equal(corte620([
   { empleado: '1', fecha: '2027-01-04', turno: { tipo: 'T3' } },
   { empleado: '2', fecha: '2027-01-05', turno: { tipo: 'T1' } }
-]).personas, 1);
+]).personas, 2);
 const corte1420 = (turnos) => cortesEnFecha(
   turnos.map((turno, i) => ({ empleado: String(i + 1), fecha: '2027-01-05', turno })), '2027-01-05'
 )[1];
-assert.equal(corte1420([{ tipo: 'T1' }, { tipo: 'T2' }]).cumple, false);
+assert.equal(corte1420([{ tipo: 'T1' }, { tipo: 'T2' }]).cumple, true);
 assert.equal(corte1420([{ tipo: 'T2' }, { tipo: 'T2' }]).cumple, true);
 assert.equal(corte1420([{ tipo: 'T2' }, { tipo: 'libre', inicio: '12:00', fin: '20:00' }]).cumple, true);
 assert.equal(corte1420([{ tipo: 'T2' }, { tipo: 'libre', inicio: '17:00', fin: '22:00' }]).cumple, false);
 const corte2220 = (turnos) => cortesEnFecha(
   turnos.map((turno, i) => ({ empleado: String(i + 1), fecha: '2027-01-05', turno })), '2027-01-05'
 )[2];
-assert.equal(corte2220([{ tipo: 'T2' }, { tipo: 'T3' }]).cumple, false);
+assert.equal(corte2220([{ tipo: 'T2' }, { tipo: 'T3' }]).cumple, true);
 assert.equal(corte2220([{ tipo: 'T3' }, { tipo: 'libre', inicio: '22:00', fin: '07:00' }]).cumple, true);
-assert.equal(corte2220([{ tipo: 'T3' }, { tipo: 'libre', inicio: '17:00', fin: '22:00' }]).cumple, false);
-assert.equal(corte2220([{ tipo: 'T3' }, { tipo: 'libre', inicio: '14:30', fin: '22:30' }]).cumple, true);
-assert.equal(corte2220([{ tipo: 'T3' }, { tipo: 'libre', inicio: '14:00', fin: '22:30' }]).cumple, true);
+assert.equal(corte2220([{ tipo: 'T3' }, { tipo: 'libre', inicio: '17:00', fin: '22:00' }]).cumple, true);
+assert.equal(corte2220([{ tipo: 'T3' }, { tipo: 'libre', inicio: '14:00', fin: '22:00' }]).cumple, true);
+assert.equal(corte2220([{ tipo: 'T3' }]).cumple, false);
 
 function revisarPropuestas(props, contexto) {
   for (const prop of props) {
@@ -187,8 +187,16 @@ for (const prop of propuestas) {
     assert.equal(turno.inicio, '22:00');
     assert.ok(['07:00', '08:00'].includes(turno.fin));
   }
+  for (const turnos of Object.values(prop.turnos)) {
+    for (const turno of Object.values(turnos)) {
+      assert.notEqual(turno.fin, '22:30', prop.nombre + ' trae salida 22:30');
+    }
+  }
   for (const c of prop.resumen.cobertura) {
     assert.ok(c.manana >= 1 && c.nocheTemprano >= 1 && c.noche >= 1);
+    if (['martes', 'viernes', 'sabado', 'domingo'].includes(c.dia)) {
+      assert.ok(c.mediodiaT2 >= 2, prop.nombre + ' ' + c.dia + ' t2 ' + c.mediodiaT2);
+    }
     assert.ok(c.mediodia >= 2, prop.nombre + ' ' + c.dia + ' cobertura 12-20 ' + c.mediodia);
     assert.ok(c.mediodia >= c.objetivoMediodia, prop.nombre + ' ' + c.dia + ' objetivo ' + c.objetivoMediodia);
     assert.equal(c.cortes.length, 3, prop.nombre + ' ' + c.dia + ' sin cortes en el resumen');
@@ -266,7 +274,7 @@ for (const prop of propuestas) {
     t2Semana += c.mediodiaT2;
     const turnosDia = Object.values(prop.turnos).map((t) => t[c.fecha]).filter(Boolean);
     assert.equal(c.mediodiaT2, turnosDia.filter((t) => t.tipo === 'T2'
-      || (t.tipo === 'libre' && t.fin === '22:30' && (t.inicio === '14:00' || t.inicio === '14:30'))).length);
+      || (t.tipo === 'libre' && t.inicio === '14:00' && t.fin === '22:00')).length);
     libresMediodia += turnosDia.filter((t) => t.tipo === 'libre' && t.inicio < '20:00' && t.fin > '12:00').length;
   }
   assert.ok(t2Semana >= 8, prop.nombre + ' solo ' + t2Semana + ' t2 en la semana');
@@ -503,6 +511,33 @@ for (const prop of conMas) {
   for (const x of prop.resumen.personas) {
     if (x.jornada === 'parcial') assert.ok(x.horas >= 24, prop.nombre + ' ' + x.nombre + ' ' + x.horas);
     else assert.equal(x.horas, 46, prop.nombre + ' ' + x.nombre + ' ' + x.horas);
+  }
+}
+
+const equipoPrioridad = [
+  ...equipo.slice(0, 4),
+  { empleado: '5', nombre: 'José', jornada: 'parcial',
+    restricciones: restr(() => ({ turnos: ['todos'], modo: 'ciertas', desde: '09:00', hasta: '15:00' })) },
+  { empleado: '6', nombre: 'Carlos', jornada: 'parcial',
+    restricciones: restr(() => ({ turnos: ['T1'], modo: 'solo-turnos' })) }
+];
+for (const prop of revisarPropuestas(generarPropuestas({
+  semana: '2027-01-04', personas: equipoPrioridad,
+  peticiones: [{ empleado: '5', desde: '2027-01-08', hasta: '2027-01-08' }], eventos: []
+}))) {
+  assert.ok(!prop.turnos['5']['2027-01-08'], prop.nombre + ' violó el permiso del viernes');
+  for (const persona of equipoPrioridad.filter((x) => x.jornada === 'parcial')) {
+    for (const [fecha, turno] of Object.entries(prop.turnos[persona.empleado])) {
+      assert.ok(validarRestriccion(persona.restricciones, fecha, turno).ok,
+        prop.nombre + ' violó restricción de ' + persona.nombre + ' ' + fecha);
+      assert.notEqual(turno.fin, '22:30', prop.nombre + ' trae salida 22:30');
+    }
+  }
+  for (const c of prop.resumen.cobertura) {
+    if (['martes', 'viernes', 'sabado', 'domingo'].includes(c.dia) && c.mediodiaT2 < 2) {
+      assert.ok(prop.resumen.avisos.some((a) => a.startsWith(c.dia + ': no se llegó a 2 en T2')),
+        prop.nombre + ' ' + c.dia + ' sin aviso de T2 mínimo');
+    }
   }
 }
 

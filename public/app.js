@@ -348,7 +348,7 @@ function cortesFront(entradas, fecha) {
     const presentes = new Set();
     (entradas || []).forEach((x, i) => {
       const intervalo = intervaloFront(x.fecha, x.turno);
-      if (intervalo && intervalo[0] <= momento && intervalo[1] > momento) {
+      if (intervalo && intervalo[0] <= momento && intervalo[1] >= momento - 20) {
         presentes.add(x.empleado !== undefined ? String(x.empleado) : 'entrada-' + i);
       }
     });
@@ -617,7 +617,7 @@ function recalcularPropuesta(prop) {
       manana: minimo(360, 720),
       mediodia: rangos.filter(([a, b]) => a < 1200 && b > 720).length,
       mediodiaT2: turnosDia.filter((t) => t.tipo === 'T2'
-      || (t.tipo === 'libre' && t.fin === '22:30' && (t.inicio === '14:00' || t.inicio === '14:30'))).length,
+      || (t.tipo === 'libre' && t.inicio === '14:00' && t.fin === '22:00')).length,
       mediodiaSimultaneo: minimo(720, 1200),
       nocheTemprano: minimo(1200, 1320),
       noche: minimo(1320, 1440),
@@ -632,6 +632,9 @@ function recalcularPropuesta(prop) {
     if (c.manana < 1 || c.nocheTemprano < 1 || c.noche < 1) huecos.push(fecha + ' con horas sin gente.');
     if (c.mediodia < c.objetivoMediodia) {
       avisos.push(DIAS[i] + ': no se llegó a ' + c.objetivoMediodia + ' personas entre 12:00 y 20:00.');
+    }
+    if ([1, 4, 5, 6].includes(i) && c.mediodiaT2 < 2) {
+      avisos.push(DIAS[i] + ': no se llegó a 2 en T2 sin violar restricciones o permisos.');
     }
     if (c.evento) {
       const noche = turnosDia.filter((t) => {
