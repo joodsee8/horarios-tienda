@@ -314,20 +314,21 @@ app.get('/api/requests', auth, async (req, res) => {
   const todas = await db.collection('requests').find({ tienda: req.user.tienda }).sort({ desde: 1 }).toArray();
   const cuentas = await db.collection('users').find({ tienda: req.user.tienda }).toArray();
   const fuera = new Set(cuentas.filter((u) => !enOperacion(u)).map((u) => u.empleado));
-  const operacion = todas.filter((p) => p.empleado === req.user.empleado
-    || (!fuera.has(p.empleado) && enOperacion({ nombre: p.nombre })));
+  const operacion = todas.filter((p) => !fuera.has(p.empleado) && enOperacion({ nombre: p.nombre }));
   const visibles = req.user.rol === 'gerencia'
     ? operacion
     : operacion.filter((p) => p.empleado === req.user.empleado || p.hasta >= new Date().toISOString().slice(0, 10));
   res.json({
     peticiones: visibles.map((p) => ({
-      id: String(p._id), empleado: p.empleado, nombre: p.nombre, tipo: p.tipo,
+      id: String(p._id), empleado: p.empleado, nombre: p.nombre,
+      rol: (cuentas.find((u) => u.empleado === p.empleado) || {}).rol || 'empleado', tipo: p.tipo,
       desde: p.desde, hasta: p.hasta, nota: p.nota || '', estado: p.estado, creada: p.creada
     }))
   });
 });
 
 app.post('/api/requests', auth, async (req, res) => {
+  if (!enOperacion(req.user)) return res.status(403).json({ error: 'Gerencia no cuenta en el horario' });
   const desde = req.body.desde;
   const hasta = req.body.hasta || desde;
   if (!fechaValida(desde) || !fechaValida(hasta) || hasta < desde) return res.status(400).json({ error: 'Fechas no válidas' });
@@ -365,7 +366,7 @@ app.get('/api/restrictions/me', auth, async (req, res) => {
 });
 
 app.put('/api/restrictions/me', auth, async (req, res) => {
-  if (req.user.jornada !== 'parcial') return res.status(403).json({ error: 'Solo empleados parciales' });
+  if (req.user.jornada !== 'parcial' || !enOperacion(req.user)) return res.status(403).json({ error: 'Solo empleados parciales' });
   const normalizadas = normalizarRestricciones({ dias: req.body.dias, desde: req.body.desde });
   if (!normalizadas || DIAS.some((d) => !normalizadas.dias[d])) {
     return res.status(400).json({ error: 'Faltan restricciones de algún día' });
@@ -424,7 +425,7 @@ app.get('/api/week', auth, async (req, res) => {
   const peticiones = requests
     .filter((p) => { const dueno = users.find((u) => u.empleado === p.empleado); return dueno ? enOperacion(dueno) : enOperacion({ nombre: p.nombre }); })
     .filter((p) => p.desde <= fin && p.hasta >= semana)
-    .map((p) => ({ id: String(p._id), empleado: p.empleado, nombre: p.nombre, tipo: p.tipo, desde: p.desde, hasta: p.hasta, estado: p.estado }));
+    .map((p) => { const dueno = users.find((u) => u.empleado === p.empleado); return { id: String(p._id), empleado: p.empleado, nombre: p.nombre, rol: dueno ? dueno.rol : 'empleado', tipo: p.tipo, desde: p.desde, hasta: p.hasta, estado: p.estado }; });
   return res.json({ semana, publicado, personas, peticiones,
     contexto: req.user.rol === 'gerencia' ? await contextoBorde(req.user.tienda, semana) : {},
     metasParciales: req.user.rol === 'gerencia' ? normalizarMetasParciales((week && week.metasParciales) || {}, users) : {} });
@@ -447,11 +448,16 @@ function sumarDiasFecha(fecha, n) {
 
 async function contextoBorde(tienda, semana) {
   const fin = sumarDiasFecha(semana, 6);
-  const docs = await db.collection('shifts').find({
-    tienda, fecha: { $gte: sumarDiasFecha(semana, -2), $lte: sumarDiasFecha(semana, 8) }
-  }).toArray();
+  const [docs, cuentas] = await Promise.all([
+    db.collection('shifts').find({
+      tienda, fecha: { $gte: sumarDiasFecha(semana, -2), $lte: sumarDiasFecha(semana, 8) }
+    }).toArray(),
+    db.collection('users').find({ tienda }).toArray()
+  ]);
+  const fuera = new Set(cuentas.filter((u) => !enOperacion(u)).map((u) => String(u.empleado)));
   const contexto = {};
   for (const doc of docs) {
+    if (fuera.has(String(doc.empleado))) continue;
     if (doc.fecha >= semana && doc.fecha <= fin) continue;
     if (!contexto[doc.empleado]) contexto[doc.empleado] = [];
     contexto[doc.empleado].push({ fecha: doc.fecha, turno: { tipo: doc.tipo, inicio: doc.inicio, fin: doc.fin } });
@@ -466,7 +472,7 @@ app.post('/api/week/shift', auth, soloGerencia, async (req, res) => {
   }
   const user = await db.collection('users').findOne({ tienda: req.user.tienda, empleado: texto(empleado, 30) });
   if (!user) return res.status(404).json({ error: 'Empleado no encontrado' });
-  if (!enOperacion(user)) return res.status(422).json({ error: user.nombre + ' no forma parte de la operación' });
+  if (!enOperacion(user)) return res.status(422).json({ error: user.rol === 'gerencia' ? 'Gerencia no cuenta en el horario' : user.nombre + ' no forma parte de la operación' });
   if (user.jornada === 'parcial') {
     const r = await db.collection('restrictions').findOne({ tienda: req.user.tienda, empleado: user.empleado });
     if (r) {
@@ -740,9 +746,13 @@ app.get('/api/desviaciones', auth, requiereCaja, async (req, res) => {
     enTurnoEnFecha(req.user, fecha),
     db.collection('desviaciones').find({ tienda: req.user.tienda }).sort({ fecha: -1, creado: -1 }).toArray()
   ]);
-  const visibles = todos.filter((m) => mesDe(m.fecha) === mes && (veTodo
-    || String(m.empleado) === String(req.user.empleado)
-    || String(m.receptorEmpleado || '') === String(req.user.empleado)));
+  const fueraCaja = new Set(users.filter((u) => !enOperacion(u)).map((u) => String(u.empleado)));
+  const visibles = todos.filter((m) => mesDe(m.fecha) === mes
+    && !fueraCaja.has(String(m.empleado))
+    && !fueraCaja.has(String(m.receptorEmpleado || ''))
+    && (veTodo
+      || String(m.empleado) === String(req.user.empleado)
+      || String(m.receptorEmpleado || '') === String(req.user.empleado)));
   const genteResumen = veTodo
     ? users.filter(enOperacion)
     : users.filter((u) => String(u.empleado) === String(req.user.empleado));

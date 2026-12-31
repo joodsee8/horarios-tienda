@@ -41,20 +41,20 @@ const pasado = resumenSemana('parcial', [{ tipo: 'T1' }, { tipo: 'T2' }, { tipo:
 assert.equal(pasado.horas, 32);
 assert.equal(pasado.alertas.length, 0);
 const corto = resumenSemana('parcial', [{ tipo: 'T1' }, { tipo: 'T2' }]);
-assert.ok(corto.avisos.some((a) => a.includes('24 h')));
+assert.deepEqual(corto.avisos, ['Faltan 8 h.']);
 
 const seisT = resumenSemana('completo', Array.from({ length: 6 }, () => ({ tipo: 'T1' })));
-assert.ok(seisT.alertas.some((a) => a.includes('5 turnos T')));
+assert.ok(seisT.alertas.some((a) => a === '6 turnos T.'));
 
 const cortoCompleto = resumenSemana('completo', [{ tipo: 'T1' }, { tipo: 'T1' }, { tipo: 'T1' }, { tipo: 'T1' }, { tipo: 'T1' }]);
 assert.equal(cortoCompleto.horas, 40);
-assert.ok(cortoCompleto.alertas.some((a) => a.includes('Faltan 6 h para las 46 h exactas')));
+assert.deepEqual(cortoCompleto.alertas, ['Faltan 6 h.']);
 const pasadoCompleto = resumenSemana('completo', [
   { tipo: 'T1' }, { tipo: 'T1' }, { tipo: 'T1' }, { tipo: 'T1' }, { tipo: 'T1' },
   { tipo: 'libre', inicio: '09:00', fin: '17:00' }
 ]);
 assert.equal(pasadoCompleto.horas, 48);
-assert.ok(pasadoCompleto.alertas.some((a) => a.includes('Sobran 2 h de las 46 h exactas')));
+assert.deepEqual(pasadoCompleto.alertas, ['Sobran 2 h.']);
 
 
 const futura = { ...restricciones, desde: '2027-02-01' };
@@ -218,12 +218,10 @@ for (const prop of propuestas) {
     assert.ok(c.mediodia >= 2, prop.nombre + ' ' + c.dia + ' cobertura 12-20 ' + c.mediodia);
     assert.ok(c.mediodia >= c.objetivoMediodia, prop.nombre + ' ' + c.dia + ' objetivo ' + c.objetivoMediodia);
     assert.equal(c.cortes.length, 3, prop.nombre + ' ' + c.dia + ' sin cortes en el resumen');
-    for (const corte of c.cortes) {
-      if (!corte.cumple) {
-        assert.ok(prop.resumen.avisos.some((a) => a.includes('corte ' + corte.hora.replace(/^0/, '') + ' sin segunda persona')),
-          prop.nombre + ' ' + c.dia + ' sin aviso de corte ' + corte.hora);
-      }
-    }
+    assert.ok(!prop.resumen.avisos.some((a) => a.includes('sin segunda persona')),
+      prop.nombre + ' repite cortes en avisos: ' + prop.resumen.avisos.join(' / '));
+    assert.ok(!prop.resumen.avisos.some((a) => a.includes('entre 12:00 y 20:00')),
+      prop.nombre + ' repite 12-20 en avisos: ' + prop.resumen.avisos.join(' / '));
   }
   assert.ok(prop.resumen.cobertura.reduce((sum, c) => sum + c.cortesOk, 0) >= 18,
     prop.nombre + ' cortes cumplidos ' + prop.resumen.cobertura.reduce((sum, c) => sum + c.cortesOk, 0) + '/21');
@@ -304,7 +302,7 @@ for (const prop of propuestas) {
 }
 
 const sinErika = generarPropuestas({ semana: '2027-01-04', personas: equipo.slice(1), peticiones: [], eventos: [] });
-assert.ok(sinErika[0].resumen.avisos.some((a) => a.includes('Erika no está')));
+assert.ok(sinErika[0].resumen.avisos.some((a) => a.startsWith('Sin registrar:') && a.includes('Erika')));
 
 
 const contaminada = { desde: '2026-12-01', dias: {
@@ -359,7 +357,7 @@ const equipoCorto = [
 for (const prop of revisarPropuestas(generarPropuestas({ semana: '2027-01-04', personas: equipoCorto, peticiones: [], eventos: [] }))) {
   assert.equal(Object.keys(prop.turnos['2']).length, 0, prop.nombre + ' asignó a quien marcó Ninguno');
   assert.ok(prop.resumen.huecos.length || prop.resumen.avisos.length, prop.nombre + ' no reportó el faltante');
-  assert.ok(prop.resumen.avisos.some((a) => a.includes('Solo') && a.includes('no llega a 24 h sin violarlas')),
+  assert.ok(prop.resumen.avisos.some((a) => a === 'Solo: máximo 0 h por restricciones'),
     prop.nombre + ' no explicó la causa: ' + prop.resumen.avisos.join(' / '));
 }
 
@@ -405,8 +403,8 @@ const equipoImposible = [
 for (const prop of revisarPropuestas(generarPropuestas({ semana: '2027-01-04', personas: equipoImposible, peticiones: [], eventos: [] }))) {
   const cortoP = prop.resumen.personas.find((x) => x.nombre === 'Corto');
   assert.equal(cortoP.horas, 12, prop.nombre + ' Corto ' + cortoP.horas);
-  assert.ok(prop.resumen.avisos.some((a) => a.includes('Corto') && a.includes('solo permiten 12 h')
-    && a.includes('no llega a 24 h sin violarlas')), prop.nombre + ' sin causa: ' + prop.resumen.avisos.join(' / '));
+  assert.ok(prop.resumen.avisos.some((a) => a === 'Corto: máximo 12 h por restricciones'),
+    prop.nombre + ' sin causa corta: ' + prop.resumen.avisos.join(' / '));
   for (const x of prop.resumen.personas) {
     if (x.jornada === 'parcial' && x.nombre !== 'Corto') {
       assert.ok(x.horas >= 24, prop.nombre + ' ' + x.nombre + ' ' + x.horas);
@@ -467,6 +465,45 @@ for (const prop of generarPropuestas({
   assert.ok(!prop.turnos['7'], prop.nombre + ' puso a Rosalba de fija');
   assert.ok(!prop.resumen.avisos.some((a) => /rosalba/i.test(a)), prop.nombre + ' avisó de la fija Rosalba');
 }
+assert.equal(enOperacion({ nombre: 'Marisol', rol: 'gerencia' }), false);
+assert.equal(enOperacion({ nombre: 'Marisol', rol: 'gerencia', enOperacion: true }), false);
+assert.equal(enOperacion({ nombre: 'Marisol', rol: 'empleado' }), true);
+const conGerencia = [
+  ...equipo,
+  { empleado: '7', nombre: 'Marisol', rol: 'gerencia', jornada: 'completo', enOperacion: true },
+  { empleado: '8', nombre: 'Otra Gerente', rol: 'gerencia', jornada: 'parcial' }
+];
+const reglasGerencia = {
+  fija: 'Erika', salidaFija: '07:00', descansosFija: 2,
+  cubren: ['Marisol', 'Julieta', 'Sandra', 'Rebeca'],
+  cubrenSabado: ['Marisol', 'José', 'Carlos']
+};
+for (const [i, prop] of generarPropuestas({
+  semana: '2027-01-04', personas: conGerencia, reglas: reglasGerencia,
+  peticiones: [{ empleado: '7', desde: '2027-01-04', hasta: '2027-01-10' }],
+  metasParciales: { 8: { tipo: '46' } }, eventos: [],
+  contexto: { 7: [{ fecha: '2027-01-03', turno: { tipo: 'T3' } }] }
+}).entries()) {
+  assert.ok(!prop.turnos['7'] && !prop.turnos['8'], prop.nombre + ' le dio turnos a gerencia');
+  assert.equal(prop.resumen.personas.length, equipo.length, prop.nombre + ' plantilla con gerencia');
+  assert.ok(!prop.resumen.personas.some((x) => x.rol === 'gerencia'), prop.nombre + ' contó a gerencia');
+  assert.ok(!prop.resumen.avisos.some((a) => /marisol|otra gerente/i.test(a)),
+    prop.nombre + ' avisó de gerencia: ' + prop.resumen.avisos.join(' / '));
+  assert.deepEqual(prop.resumen.cobertura, baseRosalba[i].resumen.cobertura, prop.nombre + ' cobertura cambió por gerencia');
+  assert.deepEqual(prop.turnos, baseRosalba[i].turnos, prop.nombre + ' turnos cambiaron por gerencia');
+  for (const x of prop.resumen.personas) {
+    if (x.jornada === 'parcial') assert.ok(x.horas >= 24, prop.nombre + ' ' + x.nombre + ' ' + x.horas);
+    else assert.equal(x.horas, 46, prop.nombre + ' ' + x.nombre + ' ' + x.horas);
+  }
+}
+for (const prop of generarPropuestas({
+  semana: '2027-01-04', personas: conGerencia, peticiones: [], eventos: [],
+  reglas: { ...reglasGerencia, fija: 'Marisol' }
+})) {
+  assert.ok(!prop.turnos['7'], prop.nombre + ' puso a gerencia de fija');
+  assert.ok(!prop.resumen.avisos.some((a) => /marisol/i.test(a)), prop.nombre + ' avisó de la fija gerencia');
+}
+
 const rosalbaReactivada = generarPropuestas({
   semana: '2027-01-04', peticiones: [], eventos: [],
   personas: [...equipo, { empleado: '7', nombre: 'Rosalba', jornada: 'completo', enOperacion: true }]
@@ -498,7 +535,7 @@ for (const prop of revisarPropuestas(generarPropuestas({
 }))) {
   const jose = prop.resumen.personas.find((x) => x.nombre === 'José');
   assert.equal(jose.horas, 40, prop.nombre + ' José solo turnos T quedó en ' + jose.horas);
-  assert.ok(prop.resumen.avisos.some((a) => a.includes('José') && a.includes('solo permiten 40 h')),
+  assert.ok(prop.resumen.avisos.some((a) => a === 'José: máximo 40 h por restricciones'),
     prop.nombre + ' no explicó la meta 46 imposible: ' + prop.resumen.avisos.join(' / '));
   for (const [fecha, turno] of Object.entries(prop.turnos['5'])) {
     assert.ok(validarRestriccion(equipo[4].restricciones, fecha, turno).ok,
@@ -527,7 +564,7 @@ assert.equal(joseMas.meta.tipo, 'mas');
 assert.ok(joseMas.horas > 24, 'más de 24 no rellenó huecos: ' + joseMas.horas);
 assert.ok(joseMas.horas >= jose24.horas,
   'más de 24 se usó menos que 24: ' + joseMas.horas + ' vs ' + jose24.horas);
-assert.ok(!menosExtraMas.resumen.avisos.some((a) => a.includes('José hace')),
+assert.ok(!menosExtraMas.resumen.avisos.some((a) => a.includes('José')),
   'más de 24 no debe avisar como extra: ' + menosExtraMas.resumen.avisos.join(' / '));
 for (const prop of conMas) {
   for (const x of prop.resumen.personas) {
@@ -557,8 +594,8 @@ for (const prop of revisarPropuestas(generarPropuestas({
   }
   for (const c of prop.resumen.cobertura) {
     if (['martes', 'viernes', 'sabado', 'domingo'].includes(c.dia) && c.mediodiaT2 < 2) {
-      assert.ok(prop.resumen.avisos.some((a) => a.startsWith(c.dia + ': no se llegó a 2 en T2')),
-        prop.nombre + ' ' + c.dia + ' sin aviso de T2 mínimo');
+      assert.ok(prop.resumen.avisos.some((a) => a.startsWith('T2 mínimo:')),
+        prop.nombre + ' ' + c.dia + ' sin aviso agrupado de T2 mínimo: ' + prop.resumen.avisos.join(' / '));
     }
   }
 }
@@ -576,11 +613,13 @@ assert.equal(puedeVerDesviacionesDe(julietaDesv, '2', encargadoEnero, '2027-01')
 assert.equal(puedeVerDesviacionesDe(joseDesv, '3', encargadoEnero, '2027-01'), true);
 assert.equal(puedeVerDesviacionesDe(joseDesv, '3', encargadoEnero, '2027-02'), false);
 const enTurnoDesv = personasEnTurno([
+  { empleado: '1', nombre: 'Marisol', rol: 'gerencia', jornada: 'completo' },
   { empleado: '2', nombre: 'José', rol: 'empleado', jornada: 'parcial' },
   { empleado: '3', nombre: 'Julieta', rol: 'empleado', jornada: 'completo' },
   { empleado: '4', nombre: 'Rosalba', rol: 'empleado', jornada: 'completo' },
   { empleado: '5', nombre: 'Carlos', rol: 'empleado', jornada: 'parcial' }
 ], [
+  { empleado: '1', fecha: '2027-01-10', tipo: 'T1', inicio: '06:00', fin: '14:00' },
   { empleado: '2', fecha: '2027-01-10', tipo: 'T2', inicio: '14:00', fin: '22:00' },
   { empleado: '3', fecha: '2027-01-09', tipo: 'T3', inicio: '22:00', fin: '07:00' },
   { empleado: '4', fecha: '2027-01-10', tipo: 'T1', inicio: '06:00', fin: '14:00' }
@@ -609,5 +648,9 @@ const frente = fs.readFileSync(__dirname + '/../public/app.js', 'utf8');
 assert.ok((servidor.match(/requiereCaja/g) || []).length >= 7, 'endpoints de Caja sin cierre por tienda');
 assert.ok(frente.includes("conCaja || id !== 'desviaciones'"), 'nav no oculta Caja');
 assert.ok(!frente.includes('Cortes de caja'), 'queda mención a Caja fuera de su vista');
+assert.ok(!frente.includes('sin segunda persona'), 'frente repite cortes en texto');
+assert.ok(!frente.includes('entre 12:00 y 20:00'), 'frente repite 12-20 en texto');
+assert.ok(frente.includes("persona.rol === 'gerencia'"), 'frente no excluye gerencia del horario');
+assert.ok(servidor.includes('Gerencia no cuenta en el horario'), 'servidor no rechaza turno de gerencia');
 
 console.log('harness ok');

@@ -31,6 +31,7 @@ let desvTipo = 'faltante';
 
 function enOperacionFront(persona) {
   if (!persona) return false;
+  if (persona.rol === 'gerencia') return false;
   if (persona.enOperacion === true) return true;
   if (persona.enOperacion === false) return false;
   const primero = String(persona.nombre || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
@@ -40,7 +41,7 @@ function enOperacionFront(persona) {
 function soloOperacion(data) {
   if (!data) return data;
   data.personas = (data.personas || []).filter(enOperacionFront);
-  data.peticiones = (data.peticiones || []).filter((x) => enOperacionFront({ nombre: x.nombre }));
+  data.peticiones = (data.peticiones || []).filter((x) => enOperacionFront(x));
   return data;
 }
 function esc(v) {
@@ -157,7 +158,7 @@ function pantallaCambio() {
 
 async function cargarBase() {
   const [p, e] = await Promise.all([api('/api/requests'), api('/api/events')]);
-  peticiones = p.peticiones.filter((x) => x.empleado === usuario.empleado || enOperacionFront({ nombre: x.nombre }));
+  peticiones = p.peticiones.filter((x) => x.empleado === usuario.empleado || enOperacionFront(x));
   eventos = e.eventos;
   if (usuario.rol === 'gerencia') usuarios = (await api('/api/users')).usuarios;
 }
@@ -714,6 +715,10 @@ function recalcularPropuesta(prop) {
   }
   const huecos = [];
   const avisos = [];
+  const t2Minimo = [];
+  const eventoNoche = [];
+  const turnosT = [];
+  const sinCobertura = [];
   const entradas = entradasDePersonas(personas, prop.turnos, contextoPropuestas);
   const intervalos = entradas.map((x) => intervaloFront(x.fecha, x.turno)).filter(Boolean);
   prop.resumen.cobertura = dias.map((fecha, i) => {
@@ -742,48 +747,24 @@ function recalcularPropuesta(prop) {
       cortes,
       cortesOk: cortes.filter((x) => x.cumple).length
     };
-    for (const corte of cortes) {
-      if (!corte.cumple) avisos.push(DIAS[i] + ' corte ' + corte.hora + ' sin segunda persona.');
-    }
     if (c.manana < 1 || c.nocheTemprano < 1 || c.noche < 1) huecos.push(fecha + ' con horas sin gente.');
-    if (c.mediodia < c.objetivoMediodia) {
-      avisos.push(DIAS[i] + ': no se llegó a ' + c.objetivoMediodia + ' personas entre 12:00 y 20:00.');
-    }
-    if ([1, 4, 5, 6].includes(i) && c.mediodiaT2 < 2) {
-      avisos.push(DIAS[i] + ': no se llegó a 2 en T2 sin violar restricciones o permisos.');
-    }
+    if ([1, 4, 5, 6].includes(i) && c.mediodiaT2 < 2) t2Minimo.push(DIAS_TXT[DIAS[i]].slice(0, 3).toLowerCase());
     if (c.evento) {
       const noche = turnosDia.filter((t) => {
         const r = rangoTurnoFront(t);
         return r && r[0] >= 1320;
       }).length;
-      if (noche < 2) avisos.push(DIAS[i] + ' tiene evento y no se pudo poner segunda persona de noche.');
+      if (noche < 2) eventoNoche.push(DIAS_TXT[DIAS[i]].slice(0, 3).toLowerCase());
     }
     return c;
   });
   for (const x of personas) {
-    if (x.jornada === 'parcial') {
-      const meta = x.meta || { tipo: '24', horas: 24 };
-      if (meta.tipo === '46' && x.horas !== 46) {
-        avisos.push(x.nombre + ' queda en ' + x.horas + ' h: ' + (x.horas < 46
-          ? 'faltan ' + (46 - x.horas) + ' h para las 46 exactas.'
-          : 'sobran ' + (x.horas - 46) + ' h de las 46 exactas.'));
-      } else if (meta.tipo !== '46' && x.horas < 24) {
-        avisos.push(x.nombre + ' queda en ' + x.horas + ' h, abajo de las 24 h.');
-      } else if (meta.tipo === '24' && x.horas > 24) {
-        avisos.push(x.nombre + ' hace ' + x.horas + ' h, arriba de las 24 h estándar.');
-      }
-    } else if (x.horas !== 46) {
-      avisos.push(x.nombre + ' queda en ' + x.horas + ' h: ' + (x.horas < 46
-        ? 'faltan ' + (46 - x.horas) + ' h para las 46 exactas.'
-        : 'sobran ' + (x.horas - 46) + ' h de las 46 exactas.'));
-    }
-    if (x.turnosT > 5) avisos.push(x.nombre + ' lleva ' + x.turnosT + ' turnos T.');
+    if (x.turnosT > 5) turnosT.push(x.nombre + ' ' + x.turnosT + ' T');
   }
   const fijaNombre = reglas ? reglas.fija : 'Erika';
   const fija = personas.find((x) => nombreClave(x.nombre) === nombreClave(fijaNombre));
   if (fija) {
-    if (fija.descansos !== 2) avisos.push(fija.nombre + ' quedó con ' + fija.descansos + ' descansos.');
+    if (fija.descansos !== 2) avisos.push(fija.nombre + ': ' + fija.descansos + ' descansos');
     const cubren = ((reglas && reglas.cubren) || []).map(nombreClave);
     const cubrenSabado = ((reglas && reglas.cubrenSabado) || []).map(nombreClave);
     dias.forEach((fecha, i) => {
@@ -792,9 +773,16 @@ function recalcularPropuesta(prop) {
       const cubre = personas.some((x) => x.empleado !== fija.empleado
         && autorizados.includes(nombreClave(x.nombre))
         && ((prop.turnos[x.empleado] || {})[fecha] || {}).tipo === 'T3');
-      if (!cubre) avisos.push('Sin cobertura autorizada para el descanso de ' + fija.nombre + ' el ' + DIAS[i] + '.');
+      if (!cubre) sinCobertura.push(fija.nombre + ' ' + DIAS_TXT[DIAS[i]].slice(0, 3).toLowerCase());
     });
   }
+  const grupo = (etiqueta, items) => {
+    if (items.length) avisos.unshift(etiqueta + ': ' + [...new Set(items)].join(' · '));
+  };
+  grupo('Descanso sin cobertura', sinCobertura);
+  grupo('Turnos T', turnosT);
+  grupo('Evento sin segunda noche', eventoNoche);
+  grupo('T2 mínimo', t2Minimo);
   prop.resumen.huecos = [...new Set(huecos)];
   prop.resumen.avisos = [...new Set(avisos)];
 }
@@ -888,7 +876,7 @@ function panelPropuestas() {
       <span class="chip ${prop.resumen.huecos.length ? 'chip-mal' : 'chip-ok'}">${prop.resumen.huecos.length ? prop.resumen.huecos.length + ' hueco(s)' : 'Sin huecos'}</span>
     </div>
     ${miniMapa(prop, personas, i)}
-    ${prop.resumen.huecos.map((h) => `<div class="alert">${esc(h)}</div>`).join('')}
+    ${prop.resumen.huecos.length ? `<div class="alert">Huecos: ${prop.resumen.huecos.map((h) => esc(fmtFecha(h.slice(0, 10)) + h.slice(10).replace(' con horas sin gente.', '').replace(' sin T2 (14–22).', ' sin t2').replace(' sin T1 (6–14).', ' sin t1'))).join(' · ')}</div>` : ''}
     ${prop.resumen.avisos.map((a) => `<div class="muted">${esc(a)}</div>`).join('')}
     <details><summary>Detalle por persona</summary>
     <div class="grid" style="gap:4px;margin-top:8px">${personas.map((x) => `<div style="background:${colorPersona(x)};padding:6px 8px;border-radius:8px">${esc(x.nombre)}${x.jornada === 'parcial' ? ' · ' + esc(textoMeta(x.meta)) : ''} · <strong class="${x.jornada === 'parcial' ? ((x.meta && x.meta.tipo === '46' ? x.horas === 46 : x.horas >= 24) ? 'oktext' : 'alert') : (x.horas === 46 ? 'oktext' : 'alert')}">${x.horas} h</strong> · ${x.turnosT} T${x.horasLibres ? ' + ' + x.horasLibres + ' libres' : ''} · ${x.descansos} descansos</div>`).join('')}</div>
@@ -917,6 +905,24 @@ function formReglas() {
   </details>`;
 }
 
+function alertasPersona(p, dias, conFechaPedido) {
+  const salida = [...new Set([...(p.resumen.avisos || []), ...p.resumen.alertas])];
+  const porError = new Map();
+  erroresSecuenciaFront(mapaConContexto(p))
+    .filter((e) => e.fechas.some((f) => dias.includes(f)))
+    .forEach((e) => {
+      if (!porError.has(e.error)) porError.set(e.error, []);
+      porError.get(e.error).push(fmtFecha(e.fecha));
+    });
+  porError.forEach((fechas, error) => salida.push(error.replace(/\.$/, '') + ': ' + [...new Set(fechas)].join(' · ')));
+  const pedidos = dias.filter((fecha) => p.turnos[fecha]
+    && semanaData.peticiones.some((x) => x.empleado === p.empleado && fecha >= x.desde && fecha <= x.hasta));
+  if (pedidos.length) {
+    salida.push('Turno en día pedido' + (conFechaPedido ? ': ' + pedidos.map(fmtFecha).join(' · ') : ''));
+  }
+  return [...new Set(salida)];
+}
+
 async function vistaHorario() {
   semanaData = soloOperacion(await api('/api/week?semana=' + semana));
   contextoSemana = semanaData.contexto || {};
@@ -930,14 +936,7 @@ async function vistaHorario() {
     try { reglas = (await api('/api/week/reglas')).reglas; } catch { reglas = null; }
   }
   const filas = semanaData.personas.map((p) => {
-    const alertas = [...p.resumen.alertas];
-    erroresSecuenciaFront(mapaConContexto(p)).filter((e) => e.fechas.some((f) => dias.includes(f)))
-      .forEach((e) => alertas.push(e.error + ' ' + fmtFecha(e.fecha)));
-    for (const fecha of dias) {
-      const t = p.turnos[fecha];
-      const pidio = semanaData.peticiones.some((x) => x.empleado === p.empleado && fecha >= x.desde && fecha <= x.hasta);
-      if (t && pidio) alertas.push('Turno en día pedido libre: ' + fmtFecha(fecha));
-    }
+    const alertas = alertasPersona(p, dias, true);
     const [mesCumple, diaCumple] = cumplePartes(p);
     return `<tr class="fila-persona">
       <td class="cumple" style="background:${colorPersona(p)}">${esc(mesCumple)}</td>
@@ -945,7 +944,6 @@ async function vistaHorario() {
       <td class="nombre-persona" style="background:${colorPersona(p)}"><strong>${esc(p.nombre)}</strong>
       <div class="persona-meta">${p.jornada === 'parcial' ? 'Parcial' : 'Completo'} · ${p.resumen.turnosT} T${p.resumen.horasLibres ? ' + ' + p.resumen.horasLibres + ' libres' : ''}</div>
       ${p.jornada === 'parcial' && !p.restricciones ? '<span class="badge warn">restricciones sin registrar</span>' : ''}
-      ${(p.resumen.avisos || []).map((a) => `<div class="persona-aviso">${esc(a)}</div>`).join('')}
       ${alertas.map((a) => `<div class="alert">${esc(a)}</div>`).join('')}
       ${gerencia ? `<div class="row"><button class="mini-btn" data-copiar-fila="${esc(p.empleado)}">${copia && copia.tipo === 'fila' ? 'Pegar fila aquí' : 'Copiar fila'}</button></div>` : ''}</td>
       <td class="factor" style="background:${colorPersona(p)}">${factorPersona(p)}</td>
@@ -968,10 +966,7 @@ async function vistaHorario() {
   const tarjetasDia = semanaData.personas.map((p) => {
     const t = p.turnos[fechaSel];
     const pidio = semanaData.peticiones.filter((x) => x.empleado === p.empleado && fechaSel >= x.desde && fechaSel <= x.hasta);
-    const alertas = [...p.resumen.alertas];
-    erroresSecuenciaFront(mapaConContexto(p)).filter((e) => e.fechas.some((f) => dias.includes(f)))
-      .forEach((e) => alertas.push(e.error + ' ' + fmtFecha(e.fecha)));
-    if (t && pidio.length) alertas.push('Turno en día pedido libre');
+    const alertas = alertasPersona(p, dias, false);
     return `<article class="tarjeta-persona" style="background:${colorPersona(p)}">
       <div class="tarjeta-cabeza">
         <div><strong>${esc(p.nombre)}</strong><div class="persona-meta">${p.jornada === 'parcial' ? 'Parcial' : 'Completo'} · ${p.resumen.turnosT} T${p.resumen.horasLibres ? ' + ' + p.resumen.horasLibres + ' libres' : ''}</div></div>
@@ -1016,7 +1011,7 @@ async function vistaHorario() {
     <div class="vista-dia grid">
       <div class="selector-dias">${dias.map((f, i) => `<button data-dia="${i}" class="${i === diaSel ? 'active' : ''}"><span>${DIAS_TXT[DIAS[i]].slice(0, 3)}</span><strong>${Number(f.slice(8))}</strong></button>`).join('')}</div>
       <div class="cobertura-dia"><strong>${DIAS_TXT[DIAS[diaSel]]} ${fmtFecha(fechaSel)}</strong><span>t1 ${cuentaSel('T1')} · t2 ${cuentaSel('T2')} · t3 ${cuentaSel('T3')}</span></div>
-      ${(() => { const cortesSel = cortesFront(entradasDePersonas(semanaData.personas, null, contextoSemana), fechaSel); return `<div class="${cortesSel.every((c) => c.cumple) ? 'muted' : 'alert'}">Cortes: ${cortesSel.map((c) => c.hora + ' ' + c.personas + '/2').join(' · ')}${cortesSel.filter((c) => !c.cumple).map((c) => ' · corte ' + c.hora + ' sin segunda persona').join('')}</div>`; })()}
+      ${(() => { const cortesSel = cortesFront(entradasDePersonas(semanaData.personas, null, contextoSemana), fechaSel); return `<div class="${cortesSel.every((c) => c.cumple) ? 'muted' : 'alert'}">Cortes: ${cortesSel.map((c) => c.hora + ' ' + c.personas + '/2').join(' · ')}</div>`; })()}
       ${tarjetasDia || '<div class="card muted">Sin personas.</div>'}
     </div>
     <div class="vista-semana grid">
@@ -1268,15 +1263,16 @@ function descargarImagen() {
 function resumenRestricciones(u) {
   if (u.jornada !== 'parcial') return '';
   if (!u.restricciones) return '<span class="badge warn">sin registrar</span>';
-  const vigencia = u.restricciones.desde ? `<div class="muted">Vigentes desde el ${fmtFecha(u.restricciones.desde)}</div>` : '';
-  return vigencia + DIAS.map((d) => {
+  const vigencia = u.restricciones.desde ? 'desde ' + fmtFecha(u.restricciones.desde) + ' · ' : '';
+  const dias = DIAS.map((d) => {
     const dia = (u.restricciones.dias || {})[d];
     if (!dia) return '';
     let txt = (dia.turnos || []).join('/');
     if (dia.modo === 'ciertas') txt = dia.desde + '–' + dia.hasta;
     else if (dia.modo === 'todo') txt = 'todo el día';
-    return `<div class="muted">${DIAS_TXT[d]}: ${esc(txt)}</div>`;
-  }).join('');
+    return DIAS_TXT[d].slice(0, 3) + ' ' + txt;
+  }).filter(Boolean).join(' · ');
+  return `<div class="muted">${esc(vigencia + dias)}</div>`;
 }
 
 function vistaEquipo() {
@@ -1297,7 +1293,7 @@ function vistaEquipo() {
     <div class="grid grid2">${usuarios.map((u) => `<article class="card grid">
       <div class="row spread" style="background:${colorPersona(u)};margin:-16px -16px 0;padding:12px 16px;border-radius:14px 14px 0 0"><strong>${esc(u.nombre)}</strong><span class="badge">${u.rol === 'gerencia' ? 'Gerencia' : u.jornada === 'parcial' ? 'Parcial' : 'Completo'}</span></div>
       <div class="muted">Empleado ${esc(u.empleado)}${u.activo ? '' : ' · desactivada'}${cumplePartes(u)[0] ? ' · Cumpleaños ' + cumplePartes(u)[0] + ' ' + cumplePartes(u)[1] : ''}</div>
-      ${enOperacionFront(u) ? '' : '<span class="badge warn">Fuera de la operación</span>'}
+      ${u.rol !== 'gerencia' && !enOperacionFront(u) ? '<span class="badge warn">Fuera de la operación</span>' : ''}
       <details><summary>Color y cumpleaños</summary>
         <div class="grid grid2" style="margin-top:10px">
           <label>Color<input type="color" id="color-${u.id}" value="${colorPersona(u)}"></label>
@@ -1309,7 +1305,7 @@ function vistaEquipo() {
       <div class="row">
         <button data-reset="${u.id}">Nueva contraseña temporal</button>
         <button data-activo="${u.id}|${u.activo ? '0' : '1'}">${u.activo ? 'Desactivar' : 'Activar'}</button>
-        <button data-operacion="${u.id}|${enOperacionFront(u) ? '0' : '1'}">${enOperacionFront(u) ? 'Sacar de la operación' : 'Meter a la operación'}</button>
+        ${u.rol === 'gerencia' ? '' : `<button data-operacion="${u.id}|${enOperacionFront(u) ? '0' : '1'}">${enOperacionFront(u) ? 'Sacar de la operación' : 'Meter a la operación'}</button>`}
       </div>
       <div id="temp-${u.id}"></div>
     </article>`).join('')}</div>
