@@ -4,6 +4,9 @@ const {
   salidaProhibida, validarReglasDuras, validarCandidatoReglasDuras, cortesEnFecha
 } = require('../lib/logic');
 const { generarPropuestas, coberturaDia } = require('../lib/propuestas');
+const {
+  puedeRegistrarA, puedeVerDesviacionesDe, personasEnTurno, resumenDesviaciones
+} = require('../lib/desviaciones');
 
 const restricciones = {
   dias: {
@@ -85,6 +88,21 @@ assert.equal(validarCandidatoReglasDuras(
 ).ok, false);
 assert.equal(validarCandidatoReglasDuras(
   [{ fecha: '2027-01-10', turno: { tipo: 'T3' } }], '2027-01-11', { tipo: 'T1' }
+).ok, false);
+assert.equal(validarCandidatoReglasDuras(
+  [{ fecha: '2027-01-03', turno: { tipo: 'T3' } }], '2027-01-04', { tipo: 'T2' }
+).ok, true);
+assert.equal(validarCandidatoReglasDuras(
+  [
+    { fecha: '2027-01-03', turno: { tipo: 'T3' } },
+    { fecha: '2027-01-04', turno: { tipo: 'T2' } }
+  ], '2027-01-05', { tipo: 'T1' }
+).ok, false);
+assert.equal(validarCandidatoReglasDuras(
+  [
+    { fecha: '2027-01-02', turno: { tipo: 'T3' } },
+    { fecha: '2027-01-03', turno: { tipo: 'T2' } }
+  ], '2027-01-04', { tipo: 'T1' }
 ).ok, false);
 assert.equal(validarCandidatoReglasDuras(
   [{ fecha: '2027-01-04', turno: { tipo: 'libre', inicio: '20:00', fin: '06:00' } }],
@@ -241,6 +259,10 @@ for (const prop of revisarPropuestas(generarPropuestas({
   semana: '2027-01-04', personas: equipo, peticiones: [], eventos: [], contexto: contextoBorde
 }), contextoBorde)) {
   assert.notEqual((prop.turnos['2']['2027-01-04'] || {}).tipo, 'T1', prop.nombre + ' Julieta T1 tras T3 del domingo');
+  if ((prop.turnos['2']['2027-01-04'] || {}).tipo === 'T2') {
+    assert.notEqual((prop.turnos['2']['2027-01-05'] || {}).tipo, 'T1',
+      prop.nombre + ' Julieta T1 martes tras T3 domingo y T2 lunes');
+  }
   assert.notEqual((prop.turnos['3']['2027-01-10'] || {}).tipo, 'T3', prop.nombre + ' Sandra T3 antes de T1 del lunes');
   assert.ok(!prop.turnos['1']['2027-01-10'], prop.nombre + ' Erika noche del domingo antes de T1 del lunes');
   for (const c of prop.resumen.cobertura) {
@@ -540,5 +562,41 @@ for (const prop of revisarPropuestas(generarPropuestas({
     }
   }
 }
+
+const gerenteDesv = { empleado: '1', nombre: 'Gerente', rol: 'gerencia' };
+const joseDesv = { empleado: '2', nombre: 'José', rol: 'empleado' };
+const julietaDesv = { empleado: '3', nombre: 'Julieta', rol: 'empleado' };
+const encargadoEnero = { mes: '2027-01', empleado: '2', nombre: 'José' };
+assert.equal(puedeRegistrarA(julietaDesv, '2', encargadoEnero, '2027-01-10'), false);
+assert.equal(puedeRegistrarA(julietaDesv, '3', encargadoEnero, '2027-01-10'), true);
+assert.equal(puedeRegistrarA(joseDesv, '3', encargadoEnero, '2027-01-10'), true);
+assert.equal(puedeRegistrarA(joseDesv, '3', encargadoEnero, '2027-02-10'), false);
+assert.equal(puedeRegistrarA(gerenteDesv, '3', null, '2027-02-10'), true);
+assert.equal(puedeVerDesviacionesDe(julietaDesv, '2', encargadoEnero, '2027-01'), false);
+assert.equal(puedeVerDesviacionesDe(joseDesv, '3', encargadoEnero, '2027-01'), true);
+assert.equal(puedeVerDesviacionesDe(joseDesv, '3', encargadoEnero, '2027-02'), false);
+const enTurnoDesv = personasEnTurno([
+  { empleado: '2', nombre: 'José', rol: 'empleado', jornada: 'parcial' },
+  { empleado: '3', nombre: 'Julieta', rol: 'empleado', jornada: 'completo' },
+  { empleado: '4', nombre: 'Rosalba', rol: 'empleado', jornada: 'completo' },
+  { empleado: '5', nombre: 'Carlos', rol: 'empleado', jornada: 'parcial' }
+], [
+  { empleado: '2', fecha: '2027-01-10', tipo: 'T2', inicio: '14:00', fin: '22:00' },
+  { empleado: '3', fecha: '2027-01-09', tipo: 'T3', inicio: '22:00', fin: '07:00' },
+  { empleado: '4', fecha: '2027-01-10', tipo: 'T1', inicio: '06:00', fin: '14:00' }
+], '2027-01-10', '2027-01-09');
+assert.deepEqual(enTurnoDesv.map((p) => p.nombre), ['José', 'Julieta']);
+const resumenJose = resumenDesviaciones([
+  { fecha: '2027-01-05', empleado: '2', tipo: 'faltante', monto: 100, estado: 'REAL' },
+  { fecha: '2027-01-06', empleado: '2', tipo: 'sobrante', monto: 15, estado: 'REAL' },
+  { fecha: '2027-01-07', empleado: '2', tipo: 'extra', monto: 20, receptorEmpleado: '3', estado: 'REAL' },
+  { fecha: '2027-01-08', empleado: '2', tipo: 'abono', monto: 30, estado: 'PENDIENTE_APROBACION' }
+], '2', '2027-01');
+assert.equal(resumenJose.deudaActiva, 65);
+assert.equal(resumenJose.incidencias, 1);
+assert.equal(resumenDesviaciones([
+  { fecha: '2027-01-07', empleado: '2', tipo: 'extra', monto: 20, receptorEmpleado: '3', estado: 'REAL' }
+], '3', '2027-01').deudaActiva, 20);
+
 
 console.log('harness ok');

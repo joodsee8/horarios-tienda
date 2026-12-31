@@ -24,6 +24,10 @@ let metasParciales = {};
 let metasSemanaCargada = '';
 let propuestasScrollGuardado = null;
 let contextoPropuestas = {};
+let contextoSemana = {};
+let desvFecha = iso(new Date());
+let desvMes = desvFecha.slice(0, 7);
+let desvTipo = 'faltante';
 
 function enOperacionFront(persona) {
   if (!persona) return false;
@@ -181,8 +185,8 @@ function festivos() {
 function nav() {
   const pendientes = peticiones.filter((p) => p.estado === 'pendiente' && p.hasta >= iso(new Date())).length;
   const items = usuario.rol === 'gerencia'
-    ? [['dashboard', 'Inicio'], ['horario', 'Horario'], ['peticiones', 'Peticiones'], ['equipo', 'Equipo'], ['mas', 'Más']]
-    : [['inicio', 'Inicio'], ['mi-horario', 'Horario'], ['peticiones', 'Pedir día'], ...(usuario.jornada === 'parcial' ? [['restricciones', 'Restricciones']] : [['mas', 'Más']])];
+    ? [['dashboard', 'Inicio'], ['horario', 'Horario'], ['peticiones', 'Peticiones'], ['desviaciones', 'Caja'], ['equipo', 'Equipo'], ['mas', 'Más']]
+    : [['inicio', 'Inicio'], ['mi-horario', 'Horario'], ['peticiones', 'Pedir día'], ['desviaciones', 'Caja'], ...(usuario.jornada === 'parcial' ? [['restricciones', 'Restricciones']] : [['mas', 'Más']])];
   const boton = ([id, txt]) => `<button data-vista="${id}" class="${vista === id ? 'active' : ''}">${txt}${id === 'peticiones' && usuario.rol === 'gerencia' && pendientes ? `<span class="nav-badge">${pendientes}</span>` : ''}</button>`;
   return `<header class="top"><div class="wrap fila-top">
     <div><h1>Horarios</h1><div class="muted">${esc(usuario.nombre)} · Tienda ${esc(usuario.tienda)} · ${usuario.rol === 'gerencia' ? 'Gerencia' : usuario.jornada === 'parcial' ? 'Parcial · mín. 24 h' : 'Completo · 46 h'}</div></div>
@@ -200,6 +204,7 @@ async function pintar() {
   else if (vista === 'inicio') contenido = await vistaInicio();
   else if (vista === 'peticiones') contenido = vistaPeticiones();
   else if (vista === 'restricciones') contenido = await vistaRestricciones();
+  else if (vista === 'desviaciones') contenido = await vistaDesviaciones();
   else if (vista === 'mas') contenido = vistaMas();
   app(nav() + `<div class="wrap grid">${contenido}</div>`);
   if (scrollGuardado !== null) { window.scrollTo(0, scrollGuardado); scrollGuardado = null; }
@@ -224,6 +229,106 @@ function repintarMismoLugar() {
   propuestasScrollGuardado = tira ? tira.scrollLeft : null;
   pintar();
 }
+
+function dinero(v) {
+  return '$' + Number(v || 0).toFixed(2);
+}
+
+async function vistaDesviaciones() {
+  let data;
+  try {
+    data = await api(`/api/desviaciones?mes=${desvMes}&fecha=${desvFecha}`);
+  } catch (e) {
+    return `<section class="card grid"><h2>Desviaciones</h2><p class="alert">${esc(e.message)}</p></section>`;
+  }
+  const veTodo = usuario.rol === 'gerencia' || data.esEncargado;
+  const enTurno = data.personasEnTurno || [];
+  const receptores = data.receptoresEnTurno || [];
+  const encargadoTxt = data.encargado
+    ? `Encargado de ${desvMes}: <strong>${esc(data.encargado.nombre)}</strong>${data.esEncargado ? ' · eres tú' : ''}`
+    : `Sin encargado en ${desvMes}`;
+  const resumen = (data.resumen || []).map((r) => `<article class="card desv-resumen" style="border-left: 8px solid ${esc(r.color || '#b9c6bf')}">
+    <div class="row spread"><strong>${esc(r.nombre)}</strong><span class="badge ${r.deudaActiva > 0 ? 'bad' : 'ok'}">${r.deudaActiva > 0 ? 'Debe ' + dinero(r.deudaActiva) : 'Caja en orden'}</span></div>
+    <div class="resumen-chips">
+      <span class="chip chip-mal">Faltantes ${dinero(r.faltantes)}</span>
+      <span class="chip chip-ok">Sobrantes ${dinero(r.sobrantes)}</span>
+      <span class="chip">Abonos ${dinero(r.abonos)}</span>
+      <span class="chip">Extra ${dinero(r.extra)}</span>
+      <span class="chip">Incidencias ±$19: ${r.incidencias}</span>
+    </div>
+  </article>`).join('');
+  const movimientos = (data.movimientos || []).map((m) => {
+    const signo = m.tipo === 'faltante' || (m.tipo === 'extra' && String(m.receptorEmpleado) === String(usuario.empleado)) ? '-' : '+';
+    const detalle = m.tipo === 'extra'
+      ? `${esc(m.nombre)} dejó a ${esc(m.receptorNombre)}`
+      : esc(m.nombre);
+    const pendiente = m.estado === 'PENDIENTE_APROBACION';
+    return `<article class="card grid desv-mov">
+      <div class="row spread"><strong>${esc(m.tipo.toUpperCase())}</strong><strong class="${signo === '-' ? 'alert' : 'oktext'}">${signo}${dinero(m.monto)}</strong></div>
+      <div>${detalle} · ${fmtFecha(m.fecha)}${m.noZeta ? ' · Zeta ' + esc(m.noZeta) : ''}</div>
+      <div class="muted">Registró ${esc(m.registradoPorNombre || m.nombre)}${pendiente ? ' · abono por aprobar' : ''}${m.estado === 'NO REAL' ? ' · rechazado' : ''}</div>
+      <div class="row">
+        ${usuario.rol === 'gerencia' && pendiente ? `<button class="primary" data-desv-estado="${m.id}|APROBADO">Aprobar abono</button><button class="danger" data-desv-estado="${m.id}|NO REAL">Rechazar</button>` : ''}
+        <button data-desv-editar="${m.id}|${m.monto}|${esc(m.noZeta)}">Editar</button>
+        <button class="danger" data-desv-borrar="${m.id}">Borrar</button>
+      </div>
+    </article>`;
+  }).join('');
+  return `<section class="grid">
+    <div class="card grid">
+      <div class="row spread"><h2>Desviaciones</h2><span class="badge">${veTodo ? 'Conciliación' : 'Lo mío'}</span></div>
+      <div>${encargadoTxt}</div>
+      <div class="grid2">
+        <label>Mes<input type="month" id="desvMes" value="${desvMes}"></label>
+        <label>Fecha del corte<input type="date" id="desvFecha" value="${desvFecha}"></label>
+      </div>
+      ${usuario.rol === 'gerencia' ? `<form id="formEncargado" class="grid">
+        <label>Encargado de conciliación del mes
+          <select name="empleado">
+            <option value="">Sin encargado</option>
+            ${(data.equipo || []).map((u) => `<option value="${esc(u.empleado)}" ${data.encargado && String(data.encargado.empleado) === String(u.empleado) ? 'selected' : ''}>${esc(u.nombre)}</option>`).join('')}
+          </select>
+        </label>
+        <button class="primary">Guardar encargado</button>
+      </form>` : ''}
+    </div>
+    <div class="grid">${resumen || '<p class="muted">Sin resumen.</p>'}</div>
+    <form id="formDesviacion" class="card grid">
+      <h3>Registrar ${veTodo ? 'del día' : 'mi desviación'}</h3>
+      <div class="segmentado segmentado-3">
+        ${[['faltante', 'Faltante'], ['sobrante', 'Sobrante'], ['abono', 'Abono']].map(([id, txt]) => `<button type="button" data-desv-tipo="${id}" class="${desvTipo === id ? 'active' : ''}">${txt}</button>`).join('')}
+      </div>
+      ${enTurno.length ? `
+      <label>${veTodo ? 'Persona en turno' : 'Yo'}
+        <select name="empleado" required>
+          ${enTurno.map((p) => `<option value="${esc(p.empleado)}" ${String(p.empleado) === String(usuario.empleado) ? 'selected' : ''}>${esc(p.nombre)} · ${esc(textoTurno(p.turno))}</option>`).join('')}
+        </select>
+      </label>
+      <div class="grid2">
+        <label>${desvTipo === 'faltante' ? 'Faltante ($)' : desvTipo === 'sobrante' ? 'Sobrante ($)' : 'Abono ($)'}
+          <input name="monto" type="number" step="0.01" min="0.01" inputmode="decimal" placeholder="0.00" required>
+        </label>
+        ${desvTipo !== 'abono' ? '<label>No. Zeta<input name="noZeta" required placeholder="Ej. Z-1024"></label>' : ''}
+      </div>
+      ${desvTipo !== 'abono' ? `<div class="grid2">
+        <label>Extra que deja ($)<input name="extraMonto" type="number" step="0.01" min="0" inputmode="decimal" placeholder="0.00"></label>
+        <label>Se lo deja a
+          <select name="receptorEmpleado">
+            <option value="">Nadie</option>
+            ${receptores.map((p) => `<option value="${esc(p.empleado)}">${esc(p.nombre)} · ${esc(textoTurno(p.turno))}</option>`).join('')}
+          </select>
+        </label>
+      </div>` : ''}
+      <button class="primary grande">Guardar registro</button>`
+      : `<p class="muted">${data.horarioPublicado ? 'Nadie en turno ese día según el horario.' : 'El horario de esa semana no está publicado, por eso no sale nadie en turno.'}</p>`}
+    </form>
+    <div class="grid">
+      <h3>Movimientos de ${desvMes}</h3>
+      ${movimientos || '<p class="muted">Nada registrado este mes.</p>'}
+    </div>
+  </section>`;
+}
+
 
 function vistaMas() {
   return `<section class="grid">
@@ -403,10 +508,15 @@ function erroresSecuenciaFront(turnos) {
   return errores;
 }
 
+function mapaConContexto(persona, mapa) {
+  const contexto = Object.fromEntries(((contextoSemana || {})[persona.empleado] || []).map((x) => [x.fecha, x.turno]));
+  return { ...contexto, ...(mapa || persona.turnos || {}) };
+}
+
 function motivoTurno(persona, fecha, turno, mapa) {
   if (!turno || turno.tipo === 'descanso') return null;
   if (!turnoPermitidoRestriccion(persona, fecha, turno)) return 'Fuera de sus restricciones de ese día';
-  const turnos = { ...(mapa || persona.turnos || {}), [fecha]: turno };
+  const turnos = { ...mapaConContexto(persona, mapa), [fecha]: turno };
   const error = erroresSecuenciaFront(turnos).find((x) => x.fechas.includes(fecha));
   return error ? error.error : null;
 }
@@ -512,7 +622,7 @@ function coberturaCelda(dias) {
     });
     const mediodia = rangos.filter(([a, b]) => a < 20 && b > 12).length;
     const objetivo = [1, 4].includes((fechaLocal(fecha).getDay() + 6) % 7) ? 3 : 2;
-    const cortes = cortesFront(entradasDePersonas(semanaData.personas), fecha);
+    const cortes = cortesFront(entradasDePersonas(semanaData.personas, null, contextoSemana), fecha);
     return `<td class="cobertura"><span class="mini">t1 ${cuenta('T1')}</span> <span class="mini">t2 ${cuenta('T2')}</span> <span class="mini">t3 ${cuenta('T3')}</span>
       <div class="${mediodia >= objetivo ? 'oktext' : 'alert'}">12–20: ${mediodia}/${objetivo} · t2 ${cuenta('T2')}</div>
       <div class="${cortes.every((c) => c.cumple) ? 'oktext' : 'alert'}">Cortes ${cortes.map((c) => c.hora + ' ' + c.personas + '/2').join(' · ')}</div></td>`;
@@ -807,6 +917,7 @@ function formReglas() {
 
 async function vistaHorario() {
   semanaData = soloOperacion(await api('/api/week?semana=' + semana));
+  contextoSemana = semanaData.contexto || {};
   if (metasSemanaCargada !== semana) {
     metasParciales = { ...(semanaData.metasParciales || {}) };
     metasSemanaCargada = semana;
@@ -818,7 +929,8 @@ async function vistaHorario() {
   }
   const filas = semanaData.personas.map((p) => {
     const alertas = [...p.resumen.alertas];
-    erroresSecuenciaFront(p.turnos).forEach((e) => alertas.push(e.error + ' ' + fmtFecha(e.fecha)));
+    erroresSecuenciaFront(mapaConContexto(p)).filter((e) => e.fechas.some((f) => dias.includes(f)))
+      .forEach((e) => alertas.push(e.error + ' ' + fmtFecha(e.fecha)));
     for (const fecha of dias) {
       const t = p.turnos[fecha];
       const pidio = semanaData.peticiones.some((x) => x.empleado === p.empleado && fecha >= x.desde && fecha <= x.hasta);
@@ -855,7 +967,8 @@ async function vistaHorario() {
     const t = p.turnos[fechaSel];
     const pidio = semanaData.peticiones.filter((x) => x.empleado === p.empleado && fechaSel >= x.desde && fechaSel <= x.hasta);
     const alertas = [...p.resumen.alertas];
-    erroresSecuenciaFront(p.turnos).forEach((e) => alertas.push(e.error + ' ' + fmtFecha(e.fecha)));
+    erroresSecuenciaFront(mapaConContexto(p)).filter((e) => e.fechas.some((f) => dias.includes(f)))
+      .forEach((e) => alertas.push(e.error + ' ' + fmtFecha(e.fecha)));
     if (t && pidio.length) alertas.push('Turno en día pedido libre');
     return `<article class="tarjeta-persona" style="background:${colorPersona(p)}">
       <div class="tarjeta-cabeza">
@@ -901,7 +1014,7 @@ async function vistaHorario() {
     <div class="vista-dia grid">
       <div class="selector-dias">${dias.map((f, i) => `<button data-dia="${i}" class="${i === diaSel ? 'active' : ''}"><span>${DIAS_TXT[DIAS[i]].slice(0, 3)}</span><strong>${Number(f.slice(8))}</strong></button>`).join('')}</div>
       <div class="cobertura-dia"><strong>${DIAS_TXT[DIAS[diaSel]]} ${fmtFecha(fechaSel)}</strong><span>t1 ${cuentaSel('T1')} · t2 ${cuentaSel('T2')} · t3 ${cuentaSel('T3')}</span></div>
-      ${(() => { const cortesSel = cortesFront(entradasDePersonas(semanaData.personas), fechaSel); return `<div class="${cortesSel.every((c) => c.cumple) ? 'muted' : 'alert'}">Cortes de caja: ${cortesSel.map((c) => c.hora + ' ' + c.personas + '/2').join(' · ')}${cortesSel.filter((c) => !c.cumple).map((c) => ' · corte ' + c.hora + ' sin segunda persona').join('')}</div>`; })()}
+      ${(() => { const cortesSel = cortesFront(entradasDePersonas(semanaData.personas, null, contextoSemana), fechaSel); return `<div class="${cortesSel.every((c) => c.cumple) ? 'muted' : 'alert'}">Cortes de caja: ${cortesSel.map((c) => c.hora + ' ' + c.personas + '/2').join(' · ')}${cortesSel.filter((c) => !c.cumple).map((c) => ' · corte ' + c.hora + ' sin segunda persona').join('')}</div>`; })()}
       ${gerencia ? '<p class="muted">Toca un turno para rotar T1→T2→T3→Descanso. Con pincel, desliza para pintar.</p>' : ''}
       ${tarjetasDia || '<div class="card muted">Sin personas.</div>'}
     </div>
@@ -1219,6 +1332,7 @@ function vistaEventos() {
 
 async function vistaInicio() {
   semanaData = soloOperacion(await api('/api/week?semana=' + semana));
+  contextoSemana = semanaData.contexto || {};
   const yo = semanaData.personas[0];
   const hoy = iso(new Date());
   const proximo = yo && semanaData.publicado
@@ -1314,6 +1428,61 @@ async function vistaRestricciones() {
 }
 
 function enlazar() {
+
+  const desvMesInput = document.getElementById('desvMes');
+  if (desvMesInput) desvMesInput.onchange = () => { desvMes = desvMesInput.value; desvFecha = desvMes + '-01'; pintar(); };
+  const desvFechaInput = document.getElementById('desvFecha');
+  if (desvFechaInput) desvFechaInput.onchange = () => { desvFecha = desvFechaInput.value; desvMes = desvFecha.slice(0, 7); pintar(); };
+  document.querySelectorAll('[data-desv-tipo]').forEach((b) => {
+    b.onclick = () => { desvTipo = b.dataset.desvTipo; repintarMismoLugar(); };
+  });
+  const formEncargado = document.getElementById('formEncargado');
+  if (formEncargado) formEncargado.onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    try {
+      await api('/api/desviaciones/encargado', { method: 'PUT', body: { mes: desvMes, empleado: f.empleado } });
+      toast('Encargado guardado'); pintar();
+    } catch (err) { toast(err.message); }
+  };
+  const formDesviacion = document.getElementById('formDesviacion');
+  if (formDesviacion) formDesviacion.onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    try {
+      await api('/api/desviaciones', { method: 'POST', body: { ...f, fecha: desvFecha, tipo: desvTipo } });
+      toast('Registro guardado'); pintar();
+    } catch (err) { toast(err.message); }
+  };
+  document.querySelectorAll('[data-desv-estado]').forEach((b) => {
+    b.onclick = async () => {
+      const [id, estado] = b.dataset.desvEstado.split('|');
+      try { await api(`/api/desviaciones/${id}/estado`, { method: 'POST', body: { estado } }); pintar(); }
+      catch (err) { toast(err.message); }
+    };
+  });
+  document.querySelectorAll('[data-desv-borrar]').forEach((b) => {
+    b.onclick = async () => {
+      if (!confirm('¿Borrar este registro?')) return;
+      try { await api(`/api/desviaciones/${b.dataset.desvBorrar}`, { method: 'DELETE' }); pintar(); }
+      catch (err) { toast(err.message); }
+    };
+  });
+  document.querySelectorAll('[data-desv-editar]').forEach((b) => {
+    b.onclick = async () => {
+      const [id, monto, zeta] = b.dataset.desvEditar.split('|');
+      const nuevoMonto = prompt('Monto ($)', monto);
+      if (nuevoMonto === null) return;
+      const body = { monto: nuevoMonto };
+      if (zeta) {
+        const nuevaZeta = prompt('No. Zeta', zeta);
+        if (nuevaZeta === null) return;
+        body.noZeta = nuevaZeta;
+      }
+      try { await api(`/api/desviaciones/${id}`, { method: 'PATCH', body }); pintar(); }
+      catch (err) { toast(err.message); }
+    };
+  });
   const salirMas = document.getElementById('salirMas');
   if (salirMas) salirMas.onclick = () => document.getElementById('salir').click();
   document.querySelectorAll('[data-dia]').forEach((b) => {

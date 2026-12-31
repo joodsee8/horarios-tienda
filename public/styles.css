@@ -291,3 +291,5 @@ table.mini-mapa .mini-nombre { width: 54px; }
 .mini-turno-btn { white-space: nowrap; overflow: hidden; text-overflow: clip; padding-left: 0; padding-right: 0; }
 table.mini-mapa td.mini-descanso .mini-turno-btn,
 table.mini-mapa td.mini-peticion .mini-turno-btn { font-size: 7.5px; letter-spacing: -.02em; }
+.desv-resumen, .desv-mov { padding: 12px; }
+.desv-mov .row button { min-height: 40px; }

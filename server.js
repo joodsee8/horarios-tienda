@@ -9,6 +9,10 @@ const {
   normalizarMetasParciales
 } = require('./lib/logic');
 const { REGLAS_BASE, generarPropuestas } = require('./lib/propuestas');
+const {
+  TIPOS_DESVIACION, mesDe, esEncargadoDelMes, puedeRegistrarA,
+  puedeVerDesviacionesDe, personasEnTurno, resumenDesviaciones
+} = require('./lib/desviaciones');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -40,6 +44,8 @@ async function conectarMongo() {
     await db.collection('shifts').createIndex({ tienda: 1, semana: 1, empleado: 1, fecha: 1 }, { unique: true });
     await db.collection('weeks').createIndex({ tienda: 1, semana: 1 }, { unique: true });
     await db.collection('restrictions').createIndex({ tienda: 1, empleado: 1 }, { unique: true });
+    await db.collection('conciliaciones').createIndex({ tienda: 1, mes: 1 }, { unique: true });
+    await db.collection('desviaciones').createIndex({ tienda: 1, fecha: 1, empleado: 1 });
     mongoError = '';
   } catch (e) {
     const msg = String(e.message || '');
@@ -393,6 +399,7 @@ app.get('/api/week', auth, async (req, res) => {
     .filter((p) => p.desde <= fin && p.hasta >= semana)
     .map((p) => ({ id: String(p._id), empleado: p.empleado, nombre: p.nombre, tipo: p.tipo, desde: p.desde, hasta: p.hasta, estado: p.estado }));
   return res.json({ semana, publicado, personas, peticiones,
+    contexto: req.user.rol === 'gerencia' ? await contextoBorde(req.user.tienda, semana) : {},
     metasParciales: req.user.rol === 'gerencia' ? normalizarMetasParciales((week && week.metasParciales) || {}, users) : {} });
 });
 
@@ -654,6 +661,205 @@ app.post('/api/week/aplicar', auth, soloGerencia, async (req, res) => {
   );
   return res.json({ ok: true, aplicados: docs.length });
 });
+
+function lunesDeFecha(fecha) {
+  const d = new Date(fecha + 'T12:00:00Z');
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+  return d.toISOString().slice(0, 10);
+}
+
+function mesValido(v) {
+  return /^\d{4}-(0[1-9]|1[0-2])$/.test(String(v || ''));
+}
+
+async function encargadoDelMes(tienda, mes) {
+  const doc = await db.collection('conciliaciones').findOne({ tienda, mes });
+  return doc ? { mes: doc.mes, empleado: doc.empleado, nombre: doc.nombre || '' } : null;
+}
+
+async function enTurnoEnFecha(usuario, fecha) {
+  const anterior = sumarDiasFecha(fecha, -1);
+  const [users, shifts, semanaActual, semanaAnterior] = await Promise.all([
+    db.collection('users').find({ tienda: usuario.tienda, activo: { $ne: false } }).sort({ nombre: 1 }).toArray(),
+    db.collection('shifts').find({ tienda: usuario.tienda, fecha: { $in: [anterior, fecha] } }).toArray(),
+    db.collection('weeks').findOne({ tienda: usuario.tienda, semana: lunesDeFecha(fecha) }),
+    db.collection('weeks').findOne({ tienda: usuario.tienda, semana: lunesDeFecha(anterior) })
+  ]);
+  const publicado = !!(semanaActual && semanaActual.publicado);
+  const personas = personasEnTurno(users, shifts, fecha, anterior)
+    .filter((persona) => usuario.rol === 'gerencia' || publicado
+      || (persona.turno.fecha === anterior && semanaAnterior && semanaAnterior.publicado));
+  return { users, personas, publicado };
+}
+
+function movimientoPublico(m) {
+  return {
+    id: String(m._id), fecha: m.fecha, empleado: m.empleado, nombre: m.nombre,
+    tipo: m.tipo, monto: m.monto, noZeta: m.noZeta || '',
+    receptorEmpleado: m.receptorEmpleado || '', receptorNombre: m.receptorNombre || '',
+    estado: m.estado, registradoPor: m.registradoPor || '', registradoPorNombre: m.registradoPorNombre || '',
+    creado: m.creado
+  };
+}
+
+app.get('/api/desviaciones', auth, async (req, res) => {
+  const hoyMx = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Mexico_City' }).format(new Date());
+  const fecha = fechaValida(req.query.fecha) ? req.query.fecha : hoyMx;
+  const mes = mesValido(req.query.mes) ? req.query.mes : mesDe(fecha);
+  const encargado = await encargadoDelMes(req.user.tienda, mes);
+  const esEncargado = esEncargadoDelMes(req.user, encargado, mes);
+  const veTodo = req.user.rol === 'gerencia' || esEncargado;
+  const [{ users, personas, publicado }, todos] = await Promise.all([
+    enTurnoEnFecha(req.user, fecha),
+    db.collection('desviaciones').find({ tienda: req.user.tienda }).sort({ fecha: -1, creado: -1 }).toArray()
+  ]);
+  const visibles = todos.filter((m) => mesDe(m.fecha) === mes && (veTodo
+    || String(m.empleado) === String(req.user.empleado)
+    || String(m.receptorEmpleado || '') === String(req.user.empleado)));
+  const genteResumen = veTodo
+    ? users.filter(enOperacion)
+    : users.filter((u) => String(u.empleado) === String(req.user.empleado));
+  return res.json({
+    mes, fecha, encargado, esEncargado, horarioPublicado: publicado,
+    personasEnTurno: veTodo || personas.some((p) => String(p.empleado) === String(req.user.empleado))
+      ? personas.filter((p) => veTodo || String(p.empleado) === String(req.user.empleado))
+      : [],
+    receptoresEnTurno: personas,
+    equipo: req.user.rol === 'gerencia'
+      ? users.filter(enOperacion).map((u) => ({ empleado: u.empleado, nombre: u.nombre, rol: u.rol, color: u.color || '' }))
+      : [],
+    movimientos: visibles.map(movimientoPublico),
+    resumen: genteResumen.map((u) => ({
+      empleado: u.empleado, nombre: u.nombre, color: u.color || '',
+      ...resumenDesviaciones(todos, u.empleado, mes)
+    }))
+  });
+});
+
+app.put('/api/desviaciones/encargado', auth, soloGerencia, async (req, res) => {
+  const mes = req.body.mes;
+  if (!mesValido(mes)) return res.status(400).json({ error: 'Mes no válido' });
+  if (!req.body.empleado) {
+    await db.collection('conciliaciones').deleteOne({ tienda: req.user.tienda, mes });
+    return res.json({ ok: true, encargado: null });
+  }
+  const user = await db.collection('users').findOne({
+    tienda: req.user.tienda, empleado: texto(req.body.empleado, 30), activo: { $ne: false }
+  });
+  if (!user) return res.status(404).json({ error: 'Empleado no encontrado' });
+  if (!enOperacion(user)) return res.status(422).json({ error: user.nombre + ' no forma parte de la operación' });
+  const doc = { tienda: req.user.tienda, mes, empleado: user.empleado, nombre: user.nombre, elegidoPor: req.user.empleado, actualizado: new Date() };
+  await db.collection('conciliaciones').updateOne(
+    { tienda: req.user.tienda, mes }, { $set: doc }, { upsert: true }
+  );
+  return res.json({ ok: true, encargado: { mes, empleado: user.empleado, nombre: user.nombre } });
+});
+
+app.post('/api/desviaciones', auth, async (req, res) => {
+  const fecha = req.body.fecha;
+  const tipo = texto(req.body.tipo, 20);
+  const monto = Math.round(Number(req.body.monto) * 100) / 100;
+  const extraMonto = Math.round(Number(req.body.extraMonto || 0) * 100) / 100;
+  if (!fechaValida(fecha) || !TIPOS_DESVIACION.includes(tipo)) {
+    return res.status(400).json({ error: 'Fecha o tipo no válido' });
+  }
+  if (!(monto > 0) || monto > 100000 || extraMonto < 0 || extraMonto > 100000) {
+    return res.status(400).json({ error: 'Monto no válido' });
+  }
+  const encargado = await encargadoDelMes(req.user.tienda, mesDe(fecha));
+  if (!puedeRegistrarA(req.user, req.body.empleado, encargado, fecha)) {
+    return res.status(403).json({ error: 'Solo puedes registrar tus desviaciones; a un compañero solo el encargado de ese mes' });
+  }
+  const { personas } = await enTurnoEnFecha(req.user, fecha);
+  const objetivo = personas.find((p) => String(p.empleado) === String(req.body.empleado));
+  if (!objetivo) return res.status(422).json({ error: 'Esa persona no está en turno ese día' });
+  const noZeta = texto(req.body.noZeta, 40);
+  if (tipo !== 'abono' && !noZeta) return res.status(400).json({ error: 'Falta el No. Zeta' });
+  const docs = [{
+    tienda: req.user.tienda, fecha, empleado: objetivo.empleado, nombre: objetivo.nombre,
+    tipo, monto, noZeta: tipo === 'abono' ? '' : noZeta,
+    receptorEmpleado: '', receptorNombre: '',
+    estado: tipo === 'abono' && req.user.rol !== 'gerencia' ? 'PENDIENTE_APROBACION' : (tipo === 'abono' ? 'APROBADO' : 'REAL'),
+    registradoPor: req.user.empleado, registradoPorNombre: req.user.nombre, creado: new Date()
+  }];
+  const montoExtra = tipo === 'extra' ? monto : extraMonto;
+  if (montoExtra > 0 && tipo !== 'abono') {
+    const receptor = personas.find((p) => String(p.empleado) === String(req.body.receptorEmpleado));
+    if (!receptor) return res.status(422).json({ error: 'A quién se le deja debe estar en turno ese día' });
+    if (String(receptor.empleado) === String(objetivo.empleado)) {
+      return res.status(400).json({ error: 'El extra se le deja a otro compañero' });
+    }
+    if (tipo === 'extra') {
+      docs[0].receptorEmpleado = receptor.empleado;
+      docs[0].receptorNombre = receptor.nombre;
+    } else {
+      docs.push({
+        tienda: req.user.tienda, fecha, empleado: objetivo.empleado, nombre: objetivo.nombre,
+        tipo: 'extra', monto: montoExtra, noZeta,
+        receptorEmpleado: receptor.empleado, receptorNombre: receptor.nombre,
+        estado: 'REAL', registradoPor: req.user.empleado,
+        registradoPorNombre: req.user.nombre, creado: new Date()
+      });
+    }
+  }
+  const r = await db.collection('desviaciones').insertMany(docs);
+  return res.status(201).json({ movimientos: docs.map((d, i) => movimientoPublico({ ...d, _id: r.insertedIds[i] })) });
+});
+
+async function movimientoEditable(req, res) {
+  let id;
+  try { id = new ObjectId(req.params.id); } catch { res.status(404).json({ error: 'Registro no encontrado' }); return null; }
+  const mov = await db.collection('desviaciones').findOne({ _id: id, tienda: req.user.tienda });
+  if (!mov) { res.status(404).json({ error: 'Registro no encontrado' }); return null; }
+  const encargado = await encargadoDelMes(req.user.tienda, mesDe(mov.fecha));
+  const propio = String(mov.empleado) === String(req.user.empleado);
+  const loRegistro = String(mov.registradoPor || '') === String(req.user.empleado);
+  if (req.user.rol !== 'gerencia' && !propio
+    && !(esEncargadoDelMes(req.user, encargado, mesDe(mov.fecha)) && loRegistro)) {
+    res.status(403).json({ error: 'No puedes editar ese registro' });
+    return null;
+  }
+  return mov;
+}
+
+app.patch('/api/desviaciones/:id', auth, async (req, res) => {
+  const mov = await movimientoEditable(req, res);
+  if (!mov) return undefined;
+  const cambios = {};
+  if (req.body.monto !== undefined) {
+    const monto = Math.round(Number(req.body.monto) * 100) / 100;
+    if (!(monto > 0) || monto > 100000) return res.status(400).json({ error: 'Monto no válido' });
+    cambios.monto = monto;
+  }
+  if (req.body.noZeta !== undefined && mov.tipo !== 'abono') cambios.noZeta = texto(req.body.noZeta, 40);
+  if (req.body.fecha !== undefined && req.user.rol === 'gerencia') {
+    if (!fechaValida(req.body.fecha)) return res.status(400).json({ error: 'Fecha no válida' });
+    cambios.fecha = req.body.fecha;
+  }
+  await db.collection('desviaciones').updateOne({ _id: mov._id }, { $set: cambios });
+  return res.json({ ok: true });
+});
+
+app.post('/api/desviaciones/:id/estado', auth, soloGerencia, async (req, res) => {
+  if (!['APROBADO', 'NO REAL', 'REAL'].includes(req.body.estado)) {
+    return res.status(400).json({ error: 'Estado no válido' });
+  }
+  let id;
+  try { id = new ObjectId(req.params.id); } catch { return res.status(404).json({ error: 'Registro no encontrado' }); }
+  const r = await db.collection('desviaciones').updateOne(
+    { _id: id, tienda: req.user.tienda }, { $set: { estado: req.body.estado } }
+  );
+  if (!r.matchedCount) return res.status(404).json({ error: 'Registro no encontrado' });
+  return res.json({ ok: true });
+});
+
+app.delete('/api/desviaciones/:id', auth, async (req, res) => {
+  const mov = await movimientoEditable(req, res);
+  if (!mov) return undefined;
+  await db.collection('desviaciones').deleteOne({ _id: mov._id });
+  return res.json({ ok: true });
+});
+
 
 app.get('*', (req, res) => {
   if (req.path.startsWith('/api/')) return res.status(404).json({ error: 'Ruta no encontrada' });
