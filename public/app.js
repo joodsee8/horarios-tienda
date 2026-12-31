@@ -20,7 +20,7 @@ let pintando = false;
 function esc(v) {
   return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
-function iso(d) { return d.toISOString().slice(0, 10); }
+function iso(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
 function fechaLocal(s) { return new Date(s + 'T12:00:00'); }
 function lunesDe(d) {
   const x = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12);
@@ -221,26 +221,63 @@ function vistaDashboard() {
   </section>`;
 }
 
+function diaRestriccion(persona, fecha) {
+  if (persona.jornada !== 'parcial' || !persona.restricciones) return null;
+  if (persona.restricciones.desde && fecha < persona.restricciones.desde) return null;
+  return (persona.restricciones.dias || {})[DIAS[(fechaLocal(fecha).getDay() + 6) % 7]] || null;
+}
+
+function turnosDia(dia) {
+  const lista = dia.turnos || [];
+  if (lista.includes('ninguno')) return ['ninguno'];
+  const especificos = ['T1', 'T2', 'T3'].filter((t) => lista.includes(t));
+  if (especificos.length) return especificos;
+  if (lista.includes('todos')) return ['todos'];
+  return [];
+}
+
+function minutosHora(h) {
+  const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(h || ''));
+  return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+}
+
+function rangoTurnoFront(turno) {
+  const base = { T1: 360, T2: 840, T3: 1320 }[turno.tipo];
+  if (base !== undefined) return [base, base + 480];
+  if (turno.tipo === 'libre') {
+    const a = minutosHora(turno.inicio);
+    const b = minutosHora(turno.fin);
+    if (a === null || b === null || a === b) return null;
+    return [a, a + ((b - a + 1440) % 1440)];
+  }
+  return null;
+}
+
+function turnoPermitido(persona, fecha, turno) {
+  if (!turno || turno.tipo === 'descanso') return true;
+  const dia = diaRestriccion(persona, fecha);
+  if (!dia) return true;
+  const turnos = turnosDia(dia);
+  if (turnos.includes('ninguno')) return false;
+  if (dia.modo === 'ciertas') {
+    const r = rangoTurnoFront(turno);
+    const a = minutosHora(dia.desde || '09:00');
+    let b = minutosHora(dia.hasta || '15:00');
+    if (!r || a === null || b === null) return false;
+    if (b <= a) b += 1440;
+    return r[0] >= a && r[1] <= b;
+  }
+  if (dia.modo === 'todo' || turnos.includes('todos')) return true;
+  return TURNOS[turno.tipo] !== undefined && turnos.includes(turno.tipo);
+}
+
 function opcionesTurno(persona, fecha) {
   const base = ['descanso', 'T1', 'T2', 'T3', 'libre'];
-  if (persona.jornada !== 'parcial' || !persona.restricciones) return base;
-  if (persona.restricciones.desde && fecha < persona.restricciones.desde) return base;
-  const dia = (persona.restricciones.dias || {})[DIAS[(fechaLocal(fecha).getDay() + 6) % 7]];
+  const dia = diaRestriccion(persona, fecha);
   if (!dia) return base;
-  const turnos = dia.turnos || [];
-  if (turnos.includes('ninguno')) return ['descanso'];
-  if (dia.modo === 'ciertas') {
-    const dentro = Object.keys(TURNOS).filter((t) => {
-      const [a, b] = { T1: [6, 14], T2: [14, 22], T3: [22, 30] }[t];
-      const desde = Number(dia.desde.slice(0, 2)) + Number(dia.desde.slice(3)) / 60;
-      let hasta = Number(dia.hasta.slice(0, 2)) + Number(dia.hasta.slice(3)) / 60;
-      if (hasta <= desde) hasta += 24;
-      return a >= desde && b <= hasta;
-    });
-    return ['descanso', ...dentro, 'libre'];
-  }
-  if (dia.modo === 'todo' || turnos.includes('todos')) return base;
-  return ['descanso', ...turnos.filter((t) => TURNOS[t])];
+  return base.filter((t) => t === 'descanso' || t === 'libre'
+    ? turnoPermitido(persona, fecha, t === 'libre' ? { tipo: 'libre', inicio: dia.desde || '09:00', fin: dia.hasta || '15:00' } : { tipo: t })
+    : turnoPermitido(persona, fecha, { tipo: t }));
 }
 
 function textoTurno(t) {
@@ -255,10 +292,6 @@ const COLORES_CONOCIDOS = {
   erika: '#b49ae0', sandy: '#d9c48f', sandra: '#d9c48f', jose: '#a9d6f5', carlos: '#f0b49a'
 };
 const PALETA = ['#8fce7a', '#f2b8d8', '#c4e3ae', '#b49ae0', '#d9c48f', '#a9d6f5', '#f0b49a', '#9fd8cb', '#f5d76e', '#c9b8f0'];
-const COLORES_TURNO = {
-  T1: '#8fce7a', T2: '#e8b7e3', T3: '#b49ae0',
-  descanso: '#111111', libre: '#a9d6f5', vacaciones: '#fdf3d8', 'dia-libre': '#e3f0e8'
-};
 
 function nombreClave(nombre) {
   return String(nombre || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim().split(' ')[0];
@@ -293,10 +326,12 @@ function horaCorta(h) {
 }
 
 function claseCelda(t, pidio) {
-  if (t && TURNOS[t.tipo]) return 'turno-' + t.tipo.toLowerCase();
-  if (t && t.tipo === 'libre') return 'turno-libre';
-  if (pidio && pidio.length) return pidio[0].tipo === 'vacaciones' ? 'turno-vacaciones' : 'turno-dia-libre';
+  if (t || (pidio && pidio.length)) return 'turno-persona';
   return 'turno-descanso';
+}
+
+function fondoCelda(p, t, pidio) {
+  return claseCelda(t, pidio) === 'turno-descanso' ? '#111111' : colorPersona(p);
 }
 
 function celdaInterior(t, pidio) {
@@ -336,7 +371,7 @@ function coberturaCelda(dias) {
       mediodia = Math.min(mediodia, rangos.filter(([a, b]) => a <= h && b > h).length);
     }
     const objetivo = [1, 4].includes((fechaLocal(fecha).getDay() + 6) % 7) ? 3 : 2;
-    return `<td class="cobertura"><span class="mini t1">t1 ${cuenta('T1')}</span> <span class="mini t2">t2 ${cuenta('T2')}</span> <span class="mini t3">t3 ${cuenta('T3')}</span>
+    return `<td class="cobertura"><span class="mini">t1 ${cuenta('T1')}</span> <span class="mini">t2 ${cuenta('T2')}</span> <span class="mini">t3 ${cuenta('T3')}</span>
       <div class="${mediodia >= objetivo ? 'oktext' : 'alert'}">12–20: ${mediodia}/${objetivo}</div></td>`;
   }).join('');
 }
@@ -345,7 +380,7 @@ function panelPropuestas() {
   if (!propuestas.length) return '';
   return `<div class="grid grid2">${propuestas.map((prop, i) => `<article class="card grid">
     <div class="row spread"><h3>${esc(prop.nombre)}</h3><button class="primary" data-usar-propuesta="${i}">Usar esta</button></div>
-    <div>${prop.resumen.personas.map((x) => `<div><span class="punto" style="background:${colorPersona(x)}"></span>${esc(x.nombre)} · <strong class="${x.jornada === 'parcial' ? (x.horas >= 24 ? 'oktext' : 'alert') : (x.horas === 46 ? 'oktext' : 'alert')}">${x.horas} h</strong> · ${x.turnosT} T${x.horasLibres ? ' + ' + x.horasLibres + ' libres' : ''} · ${x.descansos} descansos</div>`).join('')}</div>
+    <div class="grid" style="gap:4px">${prop.resumen.personas.map((x) => `<div style="background:${colorPersona(x)};padding:5px 9px;border-radius:7px">${esc(x.nombre)} · <strong class="${x.jornada === 'parcial' ? (x.horas >= 24 ? 'oktext' : 'alert') : (x.horas === 46 ? 'oktext' : 'alert')}">${x.horas} h</strong> · ${x.turnosT} T${x.horasLibres ? ' + ' + x.horasLibres + ' libres' : ''} · ${x.descansos} descansos</div>`).join('')}</div>
     <div class="muted">12–20 por día: ${prop.resumen.cobertura.map((c) => c.mediodia + '/' + c.objetivoMediodia).join(' · ')}</div>
     <div class="muted">Noche por día: ${prop.resumen.cobertura.map((c) => c.noche).join(' · ')}</div>
     ${prop.resumen.huecos.map((h) => `<div class="alert">${esc(h)}</div>`).join('')}
@@ -388,25 +423,25 @@ async function vistaHorario() {
     }
     const [mesCumple, diaCumple] = cumplePartes(p);
     return `<tr class="fila-persona">
-      <td class="cumple">${esc(mesCumple)}</td>
-      <td class="cumple-dia">${esc(diaCumple)}</td>
+      <td class="cumple" style="background:${colorPersona(p)}">${esc(mesCumple)}</td>
+      <td class="cumple-dia" style="background:${colorPersona(p)}">${esc(diaCumple)}</td>
       <td class="nombre-persona" style="background:${colorPersona(p)}"><strong>${esc(p.nombre)}</strong>
       <div class="persona-meta">${p.jornada === 'parcial' ? 'Parcial · mín. 24 h' : 'Completo · 46 h exactas'} · ${p.resumen.turnosT} T${p.resumen.horasLibres ? ' + ' + p.resumen.horasLibres + ' libres' : ''}</div>
       ${p.jornada === 'parcial' && !p.restricciones ? '<span class="badge warn">restricciones sin registrar</span>' : ''}
       ${(p.resumen.avisos || []).map((a) => `<div class="persona-aviso">${esc(a)}</div>`).join('')}
       ${alertas.map((a) => `<div class="alert">${esc(a)}</div>`).join('')}
       ${gerencia ? `<div class="row"><button class="mini-btn" data-copiar-fila="${esc(p.empleado)}">${copia && copia.tipo === 'fila' ? 'Pegar fila aquí' : 'Copiar fila'}</button></div>` : ''}</td>
-      <td class="factor">${factorPersona(p)}</td>
+      <td class="factor" style="background:${colorPersona(p)}">${factorPersona(p)}</td>
       ${dias.map((fecha) => {
         const t = p.turnos[fecha];
         const pidio = semanaData.peticiones.filter((x) => x.empleado === p.empleado && fecha >= x.desde && fecha <= x.hasta);
-        return `<td class="celda ${claseCelda(t, pidio)}">${gerencia
+        return `<td class="celda ${claseCelda(t, pidio)}" style="background:${fondoCelda(p, t, pidio)}">${gerencia
           ? `<button class="celda-btn" data-turno="${esc(p.empleado)}|${fecha}" title="${esc(textoTurno(t))}">${celdaInterior(t, pidio)}</button><button class="celda-libre" data-libre="${esc(p.empleado)}|${fecha}" title="Horario libre">⋯</button>`
           : `<div class="celda-btn">${celdaInterior(t, pidio)}</div>`}
           ${t && pidio.length ? pidio.map((x) => `<div class="celda-pidio">${x.tipo === 'vacaciones' ? 'vacaciones' : 'día libre'} ${esc(x.estado)}</div>`).join('') : ''}
         </td>`;
       }).join('')}
-      <td class="horas-total ${claseHoras(p)}">${p.resumen.horas}<span>/${p.jornada === 'parcial' ? '24 mín.' : '46'}</span></td>
+      <td class="horas-total ${claseHoras(p)}" style="background:${colorPersona(p)}">${p.resumen.horas}<span>/${p.jornada === 'parcial' ? '24 mín.' : '46'}</span></td>
     </tr>`;
   }).join('');
   const pinceles = [['rotar', 'Rotar'], ['T1', 'T1'], ['T2', 'T2'], ['T3', 'T3'], ['descanso', 'Descanso']];
@@ -430,10 +465,7 @@ async function vistaHorario() {
     </div>
     ${gerencia ? formReglas() : ''}
     ${gerencia ? panelPropuestas() : ''}
-    <div class="leyenda">
-      <span class="mini t1">t1 6–14</span><span class="mini t2">t2 14–22</span><span class="mini t3">t3 22–6</span>
-      <span class="mini libre">libre</span><span class="mini vacaciones">vacaciones</span><span class="mini descanso">DESCANSO</span>
-    </div>
+    <div class="leyenda muted">t1 6–14 · t2 14–22 · t3 22–6 · cada fila va en el color de la persona</div>
     <div class="tablewrap"><table class="mapa">
       <thead>
         <tr class="enc-fecha"><th colspan="2">CUMPLEAÑOS</th><th></th><th></th>${dias.map((f) => `<th>${Number(f.slice(8))}</th>`).join('')}<th></th></tr>
@@ -483,8 +515,9 @@ function abrirTurno(empleado, fecha) {
   bg.querySelector('#formLibre').onsubmit = async (e) => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
-    await guardarTurno(empleado, fecha, { tipo: 'libre', inicio: f.inicio, fin: f.fin });
-    cerrar();
+    const turno = { tipo: 'libre', inicio: f.inicio, fin: f.fin };
+    if (!turnoPermitido(persona, fecha, turno)) return toast('Fuera de sus restricciones de ese día');
+    if (await guardarTurno(empleado, fecha, turno)) cerrar();
   };
 }
 
@@ -492,12 +525,13 @@ function resumenRestriccionDia(persona, fecha) {
   if (persona.restricciones.desde && fecha < persona.restricciones.desde) {
     return '<span class="badge">Restricciones desde el ' + fmtFecha(persona.restricciones.desde) + '</span>';
   }
-  const dia = (persona.restricciones.dias || {})[DIAS[(fechaLocal(fecha).getDay() + 6) % 7]];
+  const dia = diaRestriccion(persona, fecha);
   if (!dia) return '';
-  if ((dia.turnos || []).includes('ninguno')) return '<span class="badge bad">Ese día: Ninguno</span>';
-  if (dia.modo === 'ciertas') return `<span class="badge warn">Solo ${esc(dia.desde)}–${esc(dia.hasta)}</span>`;
-  if (dia.modo === 'todo' || (dia.turnos || []).includes('todos')) return '<span class="badge ok">Todo el día</span>';
-  return `<span class="badge warn">Solo ${(dia.turnos || []).join(', ')}</span>`;
+  const turnos = turnosDia(dia);
+  if (turnos.includes('ninguno')) return '<span class="badge bad">Ese día: Ninguno</span>';
+  if (dia.modo === 'ciertas') return `<span class="badge warn">Solo ${esc(dia.desde || '09:00')}–${esc(dia.hasta || '15:00')}</span>`;
+  if (dia.modo === 'todo' || turnos.includes('todos')) return '<span class="badge ok">Todo el día</span>';
+  return `<span class="badge warn">Solo ${turnos.join(', ') || 'ningún turno'}</span>`;
 }
 
 function snapshotTurnos() {
@@ -520,12 +554,28 @@ async function guardarTurno(empleado, fecha, turno, sinRepintar) {
   }
 }
 
+function filtrarTurnos(turnos) {
+  let omitidos = 0;
+  const limpios = {};
+  for (const persona of semanaData.personas) {
+    limpios[persona.empleado] = {};
+    for (const [fecha, turno] of Object.entries(turnos[persona.empleado] || {})) {
+      const pidio = semanaData.peticiones.some((x) => x.empleado === persona.empleado && fecha >= x.desde && fecha <= x.hasta);
+      if (!turno || turno.tipo === 'descanso') continue;
+      if (pidio || !turnoPermitido(persona, fecha, turno)) { omitidos++; continue; }
+      limpios[persona.empleado][fecha] = turno;
+    }
+  }
+  return { turnos: limpios, omitidos };
+}
+
 async function aplicarTurnos(turnos) {
+  const { turnos: limpios, omitidos } = filtrarTurnos(turnos);
   pilaDeshacer.push(snapshotTurnos());
   try {
-    await api('/api/week/aplicar', { method: 'POST', body: { semana, turnos } });
+    await api('/api/week/aplicar', { method: 'POST', body: { semana, turnos: limpios } });
     propuestas = [];
-    toast('Aplicado como borrador');
+    toast(omitidos ? `Aplicado como borrador; ${omitidos} turno(s) omitidos por restricciones o peticiones` : 'Aplicado como borrador');
     pintar();
   } catch (e) {
     pilaDeshacer.pop();
@@ -604,19 +654,19 @@ function descargarImagen() {
   y += 32;
   semanaData.personas.forEach((p) => {
     const [mes, dia] = cumplePartes(p);
-    celda(x0, y, anchoCumple, 64, '#fbfaf6', mes ? mes + ' ' + dia : '', '#17211c', 'bold 14px system-ui');
+    celda(x0, y, anchoCumple, 64, colorPersona(p), mes ? mes + ' ' + dia : '', '#17211c', 'bold 14px system-ui');
     celda(xNombre, y, anchoNombre, 64, colorPersona(p), '');
     c.fillStyle = '#17211c';
     c.font = 'bold 21px system-ui';
     c.fillText(p.nombre.slice(0, 24), xNombre + 12, y + 28);
     c.font = '15px system-ui';
     c.fillText(p.jornada === 'parcial' ? 'Parcial · mín. 24 h' : 'Completo · 46 h exactas', xNombre + 12, y + 50);
-    celda(xFactor, y, anchoFactor, 64, '#fbfaf6', factorPersona(p), '#17211c', 'bold 18px system-ui');
+    celda(xFactor, y, anchoFactor, 64, colorPersona(p), factorPersona(p), '#17211c', 'bold 18px system-ui');
     dias.forEach((f, i) => {
       const t = p.turnos[f];
       const pidio = semanaData.peticiones.filter((x) => x.empleado === p.empleado && f >= x.desde && f <= x.hasta);
       const clase = claseCelda(t, pidio).replace('turno-', '');
-      const fondo = COLORES_TURNO[clase] || '#ffffff';
+      const fondo = fondoCelda(p, t, pidio);
       let texto = 'DESCANSO';
       if (t && TURNOS[t.tipo]) texto = t.tipo.toLowerCase();
       else if (t && t.tipo === 'libre') texto = horaCorta(t.inicio) + '-' + horaCorta(t.fin);
@@ -633,7 +683,7 @@ function descargarImagen() {
       }
     });
     const ok = p.jornada === 'parcial' ? p.resumen.horas >= 24 : p.resumen.horas === 46;
-    celda(xHoras, y, anchoHoras, 64, ok ? '#fbfaf6' : '#fde3e3',
+    celda(xHoras, y, anchoHoras, 64, colorPersona(p),
       p.resumen.horas + '/' + (p.jornada === 'parcial' ? '24' : '46'),
       ok ? '#075c40' : '#8c1414', 'bold 20px system-ui');
     y += 64;
@@ -819,7 +869,7 @@ function enlazar() {
   if (copiar) copiar.onclick = async () => {
     try {
       const data = await api('/api/week/copy', { method: 'POST', body: { desde: sumarDias(semana, -7), hasta: semana } });
-      toast(data.omitidos.length ? `Copiados ${data.copiados}; omitidos ${data.omitidos.length} por restricciones` : 'Semana copiada');
+      toast(data.omitidos.length ? `Copiados ${data.copiados}; omitidos ${data.omitidos.length} por restricciones o peticiones` : 'Semana copiada');
       pintar();
     } catch (e) { toast(e.message); }
   };
@@ -835,13 +885,16 @@ function enlazar() {
     const pintarCelda = async () => {
       const persona = semanaData.personas.find((p) => p.empleado === empleado);
       const turno = pincel === 'rotar' ? siguienteTurno(persona, fecha) : { tipo: pincel };
-      if (!opcionesTurno(persona, fecha).includes(turno.tipo)) return toast('Fuera de sus restricciones');
+      if (!turnoPermitido(persona, fecha, turno)) return toast('Fuera de sus restricciones');
       if (await guardarTurno(empleado, fecha, turno, true)) {
         const t = turno.tipo === 'descanso' ? null : turno;
         b.innerHTML = celdaInterior(t, []);
         b.title = textoTurno(t);
         const td = b.closest('td');
-        if (td) td.className = 'celda ' + claseCelda(t, []);
+        if (td) {
+          td.className = 'celda ' + claseCelda(t, []);
+          td.style.background = fondoCelda(persona, t, []);
+        }
       }
     };
     b.onpointerdown = (e) => { e.preventDefault(); pintando = true; pintarCelda(); };
@@ -998,7 +1051,17 @@ function enlazar() {
   };
   const formRestricciones = document.getElementById('formRestricciones');
   if (formRestricciones) {
-    formRestricciones.onchange = () => {
+    formRestricciones.onchange = (e) => {
+      const nombre = e.target.name || '';
+      const diaTurno = DIAS.find((d) => nombre === d + '-turno');
+      if (diaTurno && e.target.checked) {
+        const casillas = [...formRestricciones.querySelectorAll(`input[name="${diaTurno}-turno"]`)];
+        if (e.target.value === 'ninguno' || e.target.value === 'todos') {
+          casillas.forEach((c) => { if (c !== e.target) c.checked = false; });
+        } else {
+          casillas.forEach((c) => { if (c.value === 'ninguno' || c.value === 'todos') c.checked = false; });
+        }
+      }
       for (const dia of DIAS) {
         const modo = formRestricciones.querySelector(`input[name="${dia}-modo"]:checked`);
         formRestricciones.querySelector(`[data-horas="${dia}"]`).hidden = !modo || modo.value !== 'ciertas';
@@ -1010,8 +1073,12 @@ function enlazar() {
       for (const dia of DIAS) {
         const turnos = [...formRestricciones.querySelectorAll(`input[name="${dia}-turno"]:checked`)].map((x) => x.value);
         const modo = formRestricciones.querySelector(`input[name="${dia}-modo"]:checked`).value;
+        const especificos = ['T1', 'T2', 'T3'].filter((t) => turnos.includes(t));
         dias[dia] = {
-          turnos: turnos.length ? turnos : ['ninguno'],
+          turnos: modo === 'todo' ? ['todos']
+            : turnos.includes('ninguno') ? ['ninguno']
+              : especificos.length ? especificos
+                : turnos.includes('todos') ? ['todos'] : ['ninguno'],
           modo,
           desde: formRestricciones.querySelector(`input[name="${dia}-desde"]`).value,
           hasta: formRestricciones.querySelector(`input[name="${dia}-hasta"]`).value

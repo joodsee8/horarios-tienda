@@ -1,5 +1,5 @@
 const assert = require('assert');
-const { validarRestriccion, resumenSemana, horasTurno } = require('../lib/logic');
+const { validarRestriccion, normalizarRestricciones, resumenSemana, horasTurno } = require('../lib/logic');
 const { generarPropuestas } = require('../lib/propuestas');
 
 const restricciones = {
@@ -113,5 +113,67 @@ for (const prop of propuestas) {
 }
 const sinErika = generarPropuestas({ semana: '2027-01-04', personas: equipo.slice(1), peticiones: [], eventos: [] });
 assert.ok(sinErika[0].resumen.avisos.some((a) => a.includes('Erika no está')));
+
+
+const contaminada = { desde: '2026-12-01', dias: {
+  lunes: { turnos: ['todos', 'T1', 'T2'], modo: 'solo-turnos' },
+  martes: { turnos: ['todos', 'ninguno'], modo: 'todo' },
+  miercoles: { turnos: [], modo: 'solo-turnos' },
+  jueves: { turnos: ['todos'], modo: 'ciertas', desde: '09:00', hasta: '15:00' }
+} };
+assert.equal(validarRestriccion(contaminada, '2026-12-28', { tipo: 'T3' }).ok, false);
+assert.equal(validarRestriccion(contaminada, '2026-12-28', { tipo: 'T2' }).ok, true);
+assert.equal(validarRestriccion(contaminada, '2026-12-28', { tipo: 'libre', inicio: '09:00', fin: '13:00' }).ok, false);
+assert.equal(validarRestriccion(contaminada, '2026-12-29', { tipo: 'T1' }).ok, false);
+assert.equal(validarRestriccion(contaminada, '2026-12-30', { tipo: 'T1' }).ok, false);
+assert.equal(validarRestriccion(contaminada, '2026-12-31', { tipo: 'T1' }).ok, false);
+assert.equal(validarRestriccion(contaminada, '2026-12-31', { tipo: 'libre', inicio: '09:00', fin: '15:00' }).ok, true);
+assert.equal(validarRestriccion(contaminada, '2026-12-31', { tipo: 'libre', inicio: '14:00', fin: '16:00' }).ok, false);
+assert.deepEqual(normalizarRestricciones(contaminada).dias.lunes.turnos, ['T1', 'T2']);
+assert.deepEqual(normalizarRestricciones(contaminada).dias.martes.turnos, ['ninguno']);
+const sinRestricciones = null;
+assert.equal(validarRestriccion(sinRestricciones, '2026-12-28', { tipo: 'T3' }).ok, true);
+
+const parcialRestringido = {
+  empleado: '9', nombre: 'Parcial', jornada: 'parcial',
+  restricciones: { desde: '2027-01-01', dias: {
+    lunes: { turnos: ['todos', 'T1', 'T2'], modo: 'solo-turnos' },
+    martes: { turnos: ['todos'], modo: 'ciertas', desde: '09:00', hasta: '15:00' },
+    miercoles: { turnos: ['ninguno'], modo: 'solo-turnos' },
+    jueves: { turnos: ['T1', 'T2'], modo: 'solo-turnos' },
+    viernes: { turnos: ['T1', 'T2'], modo: 'solo-turnos' },
+    sabado: { turnos: ['T1', 'T2', 'T3'], modo: 'solo-turnos' },
+    domingo: { turnos: ['ninguno'], modo: 'solo-turnos' }
+  } }
+};
+for (const prop of generarPropuestas({ semana: '2027-01-04', personas: [...equipo, parcialRestringido], peticiones: [], eventos: [] })) {
+  for (const [fecha, turno] of Object.entries(prop.turnos['9'])) {
+    assert.ok(validarRestriccion(parcialRestringido.restricciones, fecha, turno).ok,
+      prop.nombre + ' violó restricción ' + fecha + ' ' + JSON.stringify(turno));
+  }
+  assert.ok(!prop.turnos['9']['2027-01-06'], prop.nombre + ' puso turno el miércoles Ninguno');
+  assert.ok(!prop.turnos['9']['2027-01-10'], prop.nombre + ' puso turno el domingo Ninguno');
+}
+
+const equipoCorto = [
+  { empleado: '1', nombre: 'Erika', jornada: 'completo' },
+  { empleado: '2', nombre: 'Solo', jornada: 'parcial',
+    restricciones: restr(() => ({ turnos: ['ninguno'], modo: 'solo-turnos' })) }
+];
+for (const prop of generarPropuestas({ semana: '2027-01-04', personas: equipoCorto, peticiones: [], eventos: [] })) {
+  assert.equal(Object.keys(prop.turnos['2']).length, 0, prop.nombre + ' asignó a quien marcó Ninguno');
+  assert.ok(prop.resumen.huecos.length || prop.resumen.avisos.length, prop.nombre + ' no reportó el faltante');
+}
+
+const erikaParcial = [
+  { empleado: '1', nombre: 'Erika', jornada: 'parcial',
+    restricciones: restr(() => ({ turnos: ['T1'], modo: 'solo-turnos' })) },
+  ...equipo.slice(1)
+];
+for (const prop of generarPropuestas({ semana: '2027-01-04', personas: erikaParcial, peticiones: [], eventos: [] })) {
+  for (const turno of Object.values(prop.turnos['1'])) {
+    assert.notEqual(turno.inicio, '22:00', prop.nombre + ' puso noche a Erika contra su restricción');
+  }
+}
 
 console.log('harness ok');

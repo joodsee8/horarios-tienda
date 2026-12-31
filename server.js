@@ -3,7 +3,7 @@ const cors = require('cors');
 const crypto = require('crypto');
 const path = require('path');
 const { MongoClient, ObjectId } = require('mongodb');
-const { TURNOS, validarRestriccion, resumenSemana, horasTurno } = require('./lib/logic');
+const { TURNOS, DIAS, validarRestriccion, normalizarRestricciones, resumenSemana, horasTurno } = require('./lib/logic');
 const { REGLAS_BASE, generarPropuestas } = require('./lib/propuestas');
 
 const app = express();
@@ -323,9 +323,13 @@ app.get('/api/restrictions/me', auth, async (req, res) => {
 
 app.put('/api/restrictions/me', auth, async (req, res) => {
   if (req.user.jornada !== 'parcial') return res.status(403).json({ error: 'Solo empleados parciales' });
-  const dias = req.body.dias;
-  if (!dias || typeof dias !== 'object') return res.status(400).json({ error: 'Faltan restricciones' });
-  const desde = fechaValida(req.body.desde) ? req.body.desde : new Date().toISOString().slice(0, 10);
+  const normalizadas = normalizarRestricciones({ dias: req.body.dias, desde: req.body.desde });
+  if (!normalizadas || DIAS.some((d) => !normalizadas.dias[d])) {
+    return res.status(400).json({ error: 'Faltan restricciones de algún día' });
+  }
+  const dias = normalizadas.dias;
+  const hoyMx = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Mexico_City' }).format(new Date());
+  const desde = fechaValida(req.body.desde) ? req.body.desde : hoyMx;
   await db.collection('restrictions').updateOne(
     { tienda: req.user.tienda, empleado: req.user.empleado },
     { $set: { tienda: req.user.tienda, empleado: req.user.empleado, dias, desde, actualizada: new Date() } },
@@ -379,6 +383,11 @@ app.get('/api/week', auth, async (req, res) => {
   return res.json({ semana, publicado, personas, peticiones });
 });
 
+function fechaEnSemana(semana, fecha) {
+  const fin = new Date(Date.parse(semana + 'T12:00:00Z') + 6 * 86400000).toISOString().slice(0, 10);
+  return fecha >= semana && fecha <= fin;
+}
+
 function turnoValido(turno) {
   if (!turno) return false;
   if (turno.tipo === 'descanso' || TURNOS[turno.tipo]) return true;
@@ -387,7 +396,7 @@ function turnoValido(turno) {
 
 app.post('/api/week/shift', auth, soloGerencia, async (req, res) => {
   const { semana, fecha, empleado, turno } = req.body;
-  if (!fechaValida(semana) || !fechaValida(fecha) || !turnoValido(turno)) {
+  if (!fechaValida(semana) || !fechaValida(fecha) || !fechaEnSemana(semana, fecha) || !turnoValido(turno)) {
     return res.status(400).json({ error: 'Turno no válido' });
   }
   const user = await db.collection('users').findOne({ tienda: req.user.tienda, empleado: texto(empleado, 30) });
@@ -428,13 +437,22 @@ app.post('/api/week/copy', auth, soloGerencia, async (req, res) => {
   const porEmpleado = Object.fromEntries(users.map((u) => [u.empleado, u]));
   const restrictions = await db.collection('restrictions').find({ tienda: req.user.tienda }).toArray();
   const porRestriccion = Object.fromEntries(restrictions.map((r) => [r.empleado, { dias: r.dias, desde: r.desde || '' }]));
+  const requests = await db.collection('requests').find({ tienda: req.user.tienda }).toArray();
   const delta = Math.round((Date.parse(hasta + 'T12:00:00Z') - Date.parse(desde + 'T12:00:00Z')) / 86400000);
   const omitidos = [];
   await db.collection('shifts').deleteMany({ tienda: req.user.tienda, semana: hasta });
   for (const s of origen) {
     const fecha = new Date(Date.parse(s.fecha + 'T12:00:00Z') + delta * 86400000).toISOString().slice(0, 10);
     const user = porEmpleado[s.empleado];
-    if (user && user.jornada === 'parcial' && porRestriccion[s.empleado]) {
+    if (!user || user.activo === false) {
+      omitidos.push({ empleado: s.empleado, fecha, motivo: 'Cuenta no activa' });
+      continue;
+    }
+    if (requests.some((x) => x.empleado === s.empleado && fecha >= x.desde && fecha <= x.hasta)) {
+      omitidos.push({ empleado: s.empleado, fecha, motivo: 'Día pedido libre' });
+      continue;
+    }
+    if (user.jornada === 'parcial' && porRestriccion[s.empleado]) {
       const v = validarRestriccion(porRestriccion[s.empleado], fecha, s);
       if (!v.ok) {
         omitidos.push({ empleado: s.empleado, fecha, motivo: v.error });
@@ -483,7 +501,7 @@ app.post('/api/week/propuestas', auth, soloGerencia, async (req, res) => {
   const eventos = await db.collection('events').find({ tienda: req.user.tienda, fecha: { $gte: semana, $lte: fin } }).toArray();
   const porRestriccion = Object.fromEntries(restrictions.map((r) => [r.empleado, { dias: r.dias, desde: r.desde || '' }]));
   const personas = users.map((u) => ({
-    empleado: u.empleado, nombre: u.nombre, jornada: u.jornada, rol: u.rol,
+    empleado: u.empleado, nombre: u.nombre, jornada: u.jornada, rol: u.rol, color: u.color || '',
     restricciones: u.jornada === 'parcial' ? (porRestriccion[u.empleado] || null) : null
   }));
   const propuestas = generarPropuestas({
@@ -507,9 +525,14 @@ app.post('/api/week/aplicar', auth, soloGerencia, async (req, res) => {
   const docs = [];
   for (const [empleado, porFecha] of Object.entries(turnos)) {
     const user = porEmpleado[empleado];
-    if (!user || !porFecha || typeof porFecha !== 'object') continue;
+    if (!user) { errores.push('Empleado ' + empleado + ' no está en el equipo'); continue; }
+    if (!porFecha || typeof porFecha !== 'object') continue;
     for (const [fecha, turno] of Object.entries(porFecha)) {
-      if (!fechaValida(fecha) || !turno || turno.tipo === 'descanso') continue;
+      if (!fechaValida(fecha) || !fechaEnSemana(semana, fecha)) {
+        errores.push(user.nombre + ' ' + fecha + ': fuera de la semana');
+        continue;
+      }
+      if (!turno || turno.tipo === 'descanso') continue;
       if (!turnoValido(turno)) { errores.push(user.nombre + ' ' + fecha + ': turno no válido'); continue; }
       if (user.jornada === 'parcial' && porRestriccion[empleado]) {
         const v = validarRestriccion(porRestriccion[empleado], fecha, turno);
