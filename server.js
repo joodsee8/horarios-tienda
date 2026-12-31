@@ -1,0 +1,429 @@
+const express = require('express');
+const cors = require('cors');
+const crypto = require('crypto');
+const path = require('path');
+const { MongoClient, ObjectId } = require('mongodb');
+const { TURNOS, validarRestriccion, resumenSemana, horasTurno } = require('./lib/logic');
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+const JWT_SECRET = process.env.JWT_SECRET || '';
+const SETUP_CODE = process.env.SETUP_CODE || '';
+let db = null;
+let mongoError = '';
+
+app.use(express.json({ limit: '256kb' }));
+const origenes = (process.env.CORS_ORIGIN || '').split(',').map((s) => s.trim()).filter(Boolean);
+app.use(cors({
+  origin(origin, cb) {
+    if (!origin || !origenes.length || origenes.includes(origin)) return cb(null, true);
+    return cb(new Error('Origen no permitido'));
+  }
+}));
+app.use(express.static(path.join(__dirname, 'public')));
+
+async function conectarMongo() {
+  if (!process.env.MONGODB_URI) {
+    mongoError = 'Falta MONGODB_URI';
+    return;
+  }
+  try {
+    const client = new MongoClient(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 8000 });
+    await client.connect();
+    db = client.db(process.env.MONGODB_DB || 'horarios_tienda');
+    await db.collection('users').createIndex({ tienda: 1, empleado: 1 }, { unique: true });
+    await db.collection('shifts').createIndex({ tienda: 1, semana: 1, empleado: 1, fecha: 1 }, { unique: true });
+    await db.collection('weeks').createIndex({ tienda: 1, semana: 1 }, { unique: true });
+    await db.collection('restrictions').createIndex({ tienda: 1, empleado: 1 }, { unique: true });
+    mongoError = '';
+  } catch (e) {
+    mongoError = 'No se pudo conectar a MongoDB';
+    console.error(mongoError, e.message);
+  }
+}
+
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  return salt + ':' + hash;
+}
+
+function verificarPassword(password, guardado) {
+  const [salt, hash] = String(guardado || '').split(':');
+  if (!salt || !hash) return false;
+  const intento = crypto.scryptSync(password, salt, 64);
+  const real = Buffer.from(hash, 'hex');
+  return intento.length === real.length && crypto.timingSafeEqual(intento, real);
+}
+
+function firmar(payload) {
+  const cuerpo = Buffer.from(JSON.stringify({ ...payload, exp: Date.now() + 1000 * 60 * 60 * 24 * 14 })).toString('base64url');
+  const firma = crypto.createHmac('sha256', JWT_SECRET).update(cuerpo).digest('base64url');
+  return cuerpo + '.' + firma;
+}
+
+function verificarToken(token) {
+  const [cuerpo, firma] = String(token || '').split('.');
+  if (!cuerpo || !firma || !JWT_SECRET) return null;
+  const esperada = crypto.createHmac('sha256', JWT_SECRET).update(cuerpo).digest('base64url');
+  if (firma.length !== esperada.length || !crypto.timingSafeEqual(Buffer.from(firma), Buffer.from(esperada))) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(cuerpo, 'base64url').toString());
+    return payload.exp > Date.now() ? payload : null;
+  } catch {
+    return null;
+  }
+}
+
+function passwordTemporal() {
+  return crypto.randomBytes(6).toString('base64url').replace(/[-_]/g, 'x') + Math.floor(10 + Math.random() * 90);
+}
+
+function usuarioPublico(u) {
+  return {
+    id: String(u._id), tienda: u.tienda, empleado: u.empleado, nombre: u.nombre,
+    rol: u.rol, jornada: u.jornada, activo: u.activo !== false,
+    debeCambiarPassword: !!u.debeCambiarPassword
+  };
+}
+
+function requiereDb(req, res, next) {
+  if (!db) return res.status(503).json({ error: mongoError || 'Base de datos no disponible' });
+  return next();
+}
+
+async function auth(req, res, next) {
+  if (!db) return res.status(503).json({ error: mongoError || 'Base de datos no disponible' });
+  const payload = verificarToken((req.headers.authorization || '').replace(/^Bearer\s+/i, ''));
+  if (!payload) return res.status(401).json({ error: 'Sesión no válida' });
+  const user = await db.collection('users').findOne({ _id: new ObjectId(payload.sub), activo: { $ne: false } });
+  if (!user) return res.status(401).json({ error: 'Sesión no válida' });
+  req.user = user;
+  if (user.debeCambiarPassword && req.path !== '/api/change-password' && req.path !== '/api/me') {
+    return res.status(403).json({ error: 'Cambia tu contraseña temporal', debeCambiarPassword: true });
+  }
+  return next();
+}
+
+function soloGerencia(req, res, next) {
+  if (req.user.rol !== 'gerencia') return res.status(403).json({ error: 'Solo gerencia' });
+  return next();
+}
+
+function texto(v, max) {
+  return String(v || '').trim().slice(0, max || 80);
+}
+
+function fechaValida(v) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) && !Number.isNaN(Date.parse(v + 'T12:00:00Z'));
+}
+
+app.get('/api/health', (req, res) => {
+  res.json({ ok: true, mongo: !!db, ...(db ? {} : { detalle: mongoError || 'Conectando' }) });
+});
+
+app.get('/api/setup-status', requiereDb, async (req, res) => {
+  const gerencia = await db.collection('users').countDocuments({ rol: 'gerencia' });
+  res.json({ necesitaSetup: gerencia === 0 });
+});
+
+app.post('/api/setup', requiereDb, async (req, res) => {
+  if (!SETUP_CODE || req.body.setupCode !== SETUP_CODE) return res.status(403).json({ error: 'Código de setup no válido' });
+  if (!JWT_SECRET) return res.status(500).json({ error: 'Falta JWT_SECRET' });
+  const existe = await db.collection('users').countDocuments({ rol: 'gerencia' });
+  if (existe) return res.status(409).json({ error: 'La primera cuenta de gerencia ya existe' });
+  const tienda = texto(req.body.tienda, 20);
+  const empleado = texto(req.body.empleado, 30);
+  const nombre = texto(req.body.nombre, 80);
+  if (!tienda || !empleado || !nombre) return res.status(400).json({ error: 'Faltan tienda, número de empleado o nombre' });
+  const temporal = passwordTemporal();
+  const doc = {
+    tienda, empleado, nombre, rol: 'gerencia', jornada: 'completo', activo: true,
+    passwordHash: hashPassword(temporal), debeCambiarPassword: true, creado: new Date()
+  };
+  try {
+    const r = await db.collection('users').insertOne(doc);
+    return res.status(201).json({ usuario: usuarioPublico({ ...doc, _id: r.insertedId }), passwordTemporal: temporal });
+  } catch {
+    return res.status(409).json({ error: 'Ese número de empleado ya existe en la tienda' });
+  }
+});
+
+app.post('/api/login', requiereDb, async (req, res) => {
+  if (!JWT_SECRET) return res.status(500).json({ error: 'Falta JWT_SECRET' });
+  const user = await db.collection('users').findOne({
+    tienda: texto(req.body.tienda, 20), empleado: texto(req.body.empleado, 30), activo: { $ne: false }
+  });
+  if (!user || !verificarPassword(String(req.body.password || ''), user.passwordHash)) {
+    return res.status(401).json({ error: 'Tienda, empleado o contraseña no válidos' });
+  }
+  return res.json({ token: firmar({ sub: String(user._id) }), usuario: usuarioPublico(user) });
+});
+
+app.get('/api/me', auth, (req, res) => res.json({ usuario: usuarioPublico(req.user) }));
+
+app.post('/api/change-password', auth, async (req, res) => {
+  const nueva = String(req.body.nueva || '');
+  if (nueva.length < 8) return res.status(400).json({ error: 'La contraseña nueva necesita al menos 8 caracteres' });
+  if (!req.user.debeCambiarPassword && !verificarPassword(String(req.body.actual || ''), req.user.passwordHash)) {
+    return res.status(401).json({ error: 'Contraseña actual no válida' });
+  }
+  await db.collection('users').updateOne(
+    { _id: req.user._id },
+    { $set: { passwordHash: hashPassword(nueva), debeCambiarPassword: false } }
+  );
+  return res.json({ ok: true });
+});
+
+app.get('/api/users', auth, soloGerencia, async (req, res) => {
+  const users = await db.collection('users').find({ tienda: req.user.tienda }).sort({ nombre: 1 }).toArray();
+  const restricciones = await db.collection('restrictions').find({ tienda: req.user.tienda }).toArray();
+  const porEmpleado = Object.fromEntries(restricciones.map((r) => [r.empleado, r]));
+  res.json({
+    usuarios: users.map((u) => ({
+      ...usuarioPublico(u),
+      restricciones: u.jornada === 'parcial' ? (porEmpleado[u.empleado] ? porEmpleado[u.empleado].dias : null) : undefined
+    }))
+  });
+});
+
+app.post('/api/users', auth, soloGerencia, async (req, res) => {
+  const empleado = texto(req.body.empleado, 30);
+  const nombre = texto(req.body.nombre, 80);
+  const rol = req.body.rol === 'gerencia' ? 'gerencia' : 'empleado';
+  const jornada = req.body.jornada === 'parcial' ? 'parcial' : 'completo';
+  if (!empleado || !nombre) return res.status(400).json({ error: 'Faltan número de empleado o nombre' });
+  const temporal = passwordTemporal();
+  const doc = {
+    tienda: req.user.tienda, empleado, nombre, rol, jornada, activo: true,
+    passwordHash: hashPassword(temporal), debeCambiarPassword: true, creado: new Date()
+  };
+  try {
+    const r = await db.collection('users').insertOne(doc);
+    return res.status(201).json({ usuario: usuarioPublico({ ...doc, _id: r.insertedId }), passwordTemporal: temporal });
+  } catch {
+    return res.status(409).json({ error: 'Ese número de empleado ya existe en la tienda' });
+  }
+});
+
+app.patch('/api/users/:id', auth, soloGerencia, async (req, res) => {
+  const cambios = {};
+  if (req.body.nombre !== undefined) cambios.nombre = texto(req.body.nombre, 80);
+  if (req.body.jornada !== undefined) cambios.jornada = req.body.jornada === 'parcial' ? 'parcial' : 'completo';
+  if (req.body.rol !== undefined) cambios.rol = req.body.rol === 'gerencia' ? 'gerencia' : 'empleado';
+  if (req.body.activo !== undefined) cambios.activo = !!req.body.activo;
+  const r = await db.collection('users').updateOne(
+    { _id: new ObjectId(req.params.id), tienda: req.user.tienda }, { $set: cambios }
+  );
+  if (!r.matchedCount) return res.status(404).json({ error: 'Cuenta no encontrada' });
+  return res.json({ ok: true });
+});
+
+app.post('/api/users/:id/reset-password', auth, soloGerencia, async (req, res) => {
+  const temporal = passwordTemporal();
+  const r = await db.collection('users').updateOne(
+    { _id: new ObjectId(req.params.id), tienda: req.user.tienda },
+    { $set: { passwordHash: hashPassword(temporal), debeCambiarPassword: true } }
+  );
+  if (!r.matchedCount) return res.status(404).json({ error: 'Cuenta no encontrada' });
+  return res.json({ passwordTemporal: temporal });
+});
+
+app.get('/api/events', auth, async (req, res) => {
+  const eventos = await db.collection('events').find({ tienda: req.user.tienda }).sort({ fecha: 1 }).toArray();
+  res.json({ eventos: eventos.map((e) => ({ id: String(e._id), fecha: e.fecha, titulo: e.titulo, nota: e.nota || '' })) });
+});
+
+app.post('/api/events', auth, soloGerencia, async (req, res) => {
+  if (!fechaValida(req.body.fecha) || !texto(req.body.titulo, 100)) {
+    return res.status(400).json({ error: 'Falta fecha o título' });
+  }
+  const doc = { tienda: req.user.tienda, fecha: req.body.fecha, titulo: texto(req.body.titulo, 100), nota: texto(req.body.nota, 200) };
+  const r = await db.collection('events').insertOne(doc);
+  return res.status(201).json({ evento: { id: String(r.insertedId), ...doc } });
+});
+
+app.delete('/api/events/:id', auth, soloGerencia, async (req, res) => {
+  await db.collection('events').deleteOne({ _id: new ObjectId(req.params.id), tienda: req.user.tienda });
+  res.json({ ok: true });
+});
+
+app.get('/api/requests', auth, async (req, res) => {
+  const todas = await db.collection('requests').find({ tienda: req.user.tienda }).sort({ desde: 1 }).toArray();
+  const visibles = req.user.rol === 'gerencia'
+    ? todas
+    : todas.filter((p) => p.empleado === req.user.empleado || p.hasta >= new Date().toISOString().slice(0, 10));
+  res.json({
+    peticiones: visibles.map((p) => ({
+      id: String(p._id), empleado: p.empleado, nombre: p.nombre, tipo: p.tipo,
+      desde: p.desde, hasta: p.hasta, nota: p.nota || '', estado: p.estado, creada: p.creada
+    }))
+  });
+});
+
+app.post('/api/requests', auth, async (req, res) => {
+  const desde = req.body.desde;
+  const hasta = req.body.hasta || desde;
+  if (!fechaValida(desde) || !fechaValida(hasta) || hasta < desde) return res.status(400).json({ error: 'Fechas no válidas' });
+  const doc = {
+    tienda: req.user.tienda, empleado: req.user.empleado, nombre: req.user.nombre,
+    tipo: req.body.tipo === 'vacaciones' ? 'vacaciones' : 'dia-libre',
+    desde, hasta, nota: texto(req.body.nota, 200), estado: 'pendiente', creada: new Date()
+  };
+  const r = await db.collection('requests').insertOne(doc);
+  return res.status(201).json({ peticion: { id: String(r.insertedId), ...doc } });
+});
+
+app.post('/api/requests/:id/decide', auth, soloGerencia, async (req, res) => {
+  const filtro = { _id: new ObjectId(req.params.id), tienda: req.user.tienda };
+  if (req.body.decision === 'rechazar') {
+    await db.collection('requests').deleteOne(filtro);
+    return res.json({ ok: true, borrada: true });
+  }
+  if (req.body.decision !== 'aprobar') return res.status(400).json({ error: 'Decisión no válida' });
+  const r = await db.collection('requests').updateOne(filtro, { $set: { estado: 'aprobada' } });
+  if (!r.matchedCount) return res.status(404).json({ error: 'Petición no encontrada' });
+  return res.json({ ok: true });
+});
+
+app.delete('/api/requests/:id', auth, async (req, res) => {
+  await db.collection('requests').deleteOne({
+    _id: new ObjectId(req.params.id), tienda: req.user.tienda, empleado: req.user.empleado
+  });
+  res.json({ ok: true });
+});
+
+app.get('/api/restrictions/me', auth, async (req, res) => {
+  const r = await db.collection('restrictions').findOne({ tienda: req.user.tienda, empleado: req.user.empleado });
+  res.json({ restricciones: r ? r.dias : null });
+});
+
+app.put('/api/restrictions/me', auth, async (req, res) => {
+  if (req.user.jornada !== 'parcial') return res.status(403).json({ error: 'Solo empleados parciales' });
+  const dias = req.body.dias;
+  if (!dias || typeof dias !== 'object') return res.status(400).json({ error: 'Faltan restricciones' });
+  await db.collection('restrictions').updateOne(
+    { tienda: req.user.tienda, empleado: req.user.empleado },
+    { $set: { tienda: req.user.tienda, empleado: req.user.empleado, dias, actualizada: new Date() } },
+    { upsert: true }
+  );
+  return res.json({ ok: true });
+});
+
+async function datosSemana(tienda, semana) {
+  const [users, shifts, week, restrictions, requests] = await Promise.all([
+    db.collection('users').find({ tienda, activo: { $ne: false } }).sort({ nombre: 1 }).toArray(),
+    db.collection('shifts').find({ tienda, semana }).toArray(),
+    db.collection('weeks').findOne({ tienda, semana }),
+    db.collection('restrictions').find({ tienda }).toArray(),
+    db.collection('requests').find({ tienda }).toArray()
+  ]);
+  return { users, shifts, week, restrictions, requests };
+}
+
+app.get('/api/week', auth, async (req, res) => {
+  const semana = req.query.semana;
+  if (!fechaValida(semana)) return res.status(400).json({ error: 'Semana no válida' });
+  const { users, shifts, week, restrictions, requests } = await datosSemana(req.user.tienda, semana);
+  const publicado = !!(week && week.publicado);
+  const porRestriccion = Object.fromEntries(restrictions.map((r) => [r.empleado, r.dias]));
+  const personas = users
+    .filter((u) => req.user.rol === 'gerencia' || u.empleado === req.user.empleado)
+    .map((u) => {
+      const propios = shifts.filter((s) => s.empleado === u.empleado);
+      return {
+        ...usuarioPublico(u),
+        turnos: Object.fromEntries(propios.map((s) => [s.fecha, { tipo: s.tipo, inicio: s.inicio, fin: s.fin }])),
+        resumen: resumenSemana(u.jornada, propios),
+        restricciones: u.jornada === 'parcial' ? (porRestriccion[u.empleado] || null) : undefined
+      };
+    });
+  if (req.user.rol !== 'gerencia' && !publicado) {
+    return res.json({ semana, publicado, personas: personas.map((p) => ({ ...p, turnos: {}, resumen: resumenSemana(p.jornada, []) })), peticiones: [] });
+  }
+  const finSemana = new Date(semana + 'T12:00:00Z');
+  finSemana.setUTCDate(finSemana.getUTCDate() + 6);
+  const fin = finSemana.toISOString().slice(0, 10);
+  const peticiones = requests
+    .filter((p) => p.desde <= fin && p.hasta >= semana)
+    .map((p) => ({ id: String(p._id), empleado: p.empleado, nombre: p.nombre, tipo: p.tipo, desde: p.desde, hasta: p.hasta, estado: p.estado }));
+  return res.json({ semana, publicado, personas, peticiones });
+});
+
+function turnoValido(turno) {
+  if (!turno) return false;
+  if (turno.tipo === 'descanso' || TURNOS[turno.tipo]) return true;
+  return turno.tipo === 'libre' && horasTurno(turno) > 0 && horasTurno(turno) <= 16;
+}
+
+app.post('/api/week/shift', auth, soloGerencia, async (req, res) => {
+  const { semana, fecha, empleado, turno } = req.body;
+  if (!fechaValida(semana) || !fechaValida(fecha) || !turnoValido(turno)) {
+    return res.status(400).json({ error: 'Turno no válido' });
+  }
+  const user = await db.collection('users').findOne({ tienda: req.user.tienda, empleado: texto(empleado, 30) });
+  if (!user) return res.status(404).json({ error: 'Empleado no encontrado' });
+  if (user.jornada === 'parcial') {
+    const r = await db.collection('restrictions').findOne({ tienda: req.user.tienda, empleado: user.empleado });
+    if (r) {
+      const v = validarRestriccion({ dias: r.dias }, fecha, turno);
+      if (!v.ok) return res.status(422).json({ error: v.error });
+    }
+  }
+  const filtro = { tienda: req.user.tienda, semana, empleado: user.empleado, fecha };
+  if (turno.tipo === 'descanso') {
+    await db.collection('shifts').deleteOne(filtro);
+  } else {
+    await db.collection('shifts').updateOne(filtro, {
+      $set: { ...filtro, tipo: turno.tipo, inicio: turno.inicio || (TURNOS[turno.tipo] || {}).inicio || '', fin: turno.fin || (TURNOS[turno.tipo] || {}).fin || '' }
+    }, { upsert: true });
+  }
+  return res.json({ ok: true });
+});
+
+app.post('/api/week/publish', auth, soloGerencia, async (req, res) => {
+  if (!fechaValida(req.body.semana)) return res.status(400).json({ error: 'Semana no válida' });
+  await db.collection('weeks').updateOne(
+    { tienda: req.user.tienda, semana: req.body.semana },
+    { $set: { tienda: req.user.tienda, semana: req.body.semana, publicado: !!req.body.publicado } },
+    { upsert: true }
+  );
+  return res.json({ ok: true, publicado: !!req.body.publicado });
+});
+
+app.post('/api/week/copy', auth, soloGerencia, async (req, res) => {
+  const { desde, hasta } = req.body;
+  if (!fechaValida(desde) || !fechaValida(hasta)) return res.status(400).json({ error: 'Semanas no válidas' });
+  const origen = await db.collection('shifts').find({ tienda: req.user.tienda, semana: desde }).toArray();
+  const users = await db.collection('users').find({ tienda: req.user.tienda }).toArray();
+  const porEmpleado = Object.fromEntries(users.map((u) => [u.empleado, u]));
+  const restrictions = await db.collection('restrictions').find({ tienda: req.user.tienda }).toArray();
+  const porRestriccion = Object.fromEntries(restrictions.map((r) => [r.empleado, r.dias]));
+  const delta = Math.round((Date.parse(hasta + 'T12:00:00Z') - Date.parse(desde + 'T12:00:00Z')) / 86400000);
+  const omitidos = [];
+  await db.collection('shifts').deleteMany({ tienda: req.user.tienda, semana: hasta });
+  for (const s of origen) {
+    const fecha = new Date(Date.parse(s.fecha + 'T12:00:00Z') + delta * 86400000).toISOString().slice(0, 10);
+    const user = porEmpleado[s.empleado];
+    if (user && user.jornada === 'parcial' && porRestriccion[s.empleado]) {
+      const v = validarRestriccion({ dias: porRestriccion[s.empleado] }, fecha, s);
+      if (!v.ok) {
+        omitidos.push({ empleado: s.empleado, fecha, motivo: v.error });
+        continue;
+      }
+    }
+    await db.collection('shifts').insertOne({
+      tienda: req.user.tienda, semana: hasta, empleado: s.empleado, fecha,
+      tipo: s.tipo, inicio: s.inicio, fin: s.fin
+    });
+  }
+  return res.json({ ok: true, copiados: origen.length - omitidos.length, omitidos });
+});
+
+app.get('*', (req, res) => {
+  if (req.path.startsWith('/api/')) return res.status(404).json({ error: 'Ruta no encontrada' });
+  return res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+
+conectarMongo();
+app.listen(PORT, () => console.log('Horarios tienda en puerto ' + PORT));
