@@ -178,3 +178,116 @@ table.mini-mapa .mini-nombre { position: sticky; left: 0; z-index: 1; min-width:
 table.mini-mapa thead .mini-nombre { background: #d7e9f5; }
 table.mini-mapa td.mini-descanso { color: #fff; font-size: 9.5px; letter-spacing: .02em; }
 table.mini-mapa td.mini-peticion { font-size: 9.5px; letter-spacing: .02em; }
+
+/* Escala compacta */
+html, body { max-width: 100%; overflow-x: clip; }
+body { font-size: 15px; line-height: 1.35; }
+.wrap { max-width: 1120px; padding: 12px 12px 32px; }
+.grid { gap: 10px; }
+.grid2 { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.card { padding: 12px; border-radius: 12px; }
+button { min-height: 40px; padding: 6px 10px; border-radius: 8px; }
+button.grande { min-height: 46px; font-size: 15px; }
+input, select, textarea { min-height: 44px; padding: 7px 9px; }
+label { gap: 4px; font-size: 13px; }
+h1 { font-size: 20px; }
+h2 { font-size: 17px; margin-bottom: 6px; }
+h3 { font-size: 15px; margin-bottom: 5px; }
+.muted { font-size: 13px; }
+.top .wrap { padding-top: 8px; padding-bottom: 8px; }
+.fila-top { gap: 8px; padding-top: 6px; padding-bottom: 6px; }
+.login { max-width: 400px; margin: 5vh auto; padding: 16px; }
+.login button { min-height: 46px; font-size: 15px; }
+summary { min-height: 40px; }
+.fila-deslizable { gap: 6px; }
+.fila-deslizable button { min-height: 42px; padding: 6px 12px; }
+.semana-nav, .acciones-horario, .acciones-dobles { gap: 8px; }
+.segmentado { padding: 3px; gap: 3px; border-radius: 10px; }
+.segmentado button { min-height: 42px; padding: 5px 6px; }
+.segmentado-3 { grid-template-columns: repeat(3, 1fr); }
+.selector-dias { gap: 6px; padding-bottom: 6px; }
+.selector-dias button { flex-basis: 48px; min-height: 50px; border-radius: 11px; font-size: 12px; padding: 4px 2px; }
+.selector-dias button strong { font-size: 17px; }
+.cobertura-dia { padding: 8px 10px; border-radius: 10px; font-size: 14px; }
+.tarjeta-persona { padding: 10px; gap: 7px; border-radius: 13px; }
+.tarjeta-cabeza strong { font-size: 16px; }
+.total-semana { padding: 4px 8px; font-size: 16px; border-radius: 8px; }
+.turno-fila { grid-template-columns: 1fr 64px; gap: 8px; }
+.turno-grande { min-height: 62px; border-radius: 11px; padding: 7px; }
+.turno-grande .celda-txt { font-size: 21px; }
+.turno-grande .celda-horas { font-size: 12px; }
+.libre-grande { min-height: 62px; border-radius: 11px; font-size: 19px; }
+.libre-grande span { font-size: 12px; }
+.pincel-bar { bottom: 8px; padding: 6px; gap: 4px; border-radius: 13px; }
+.pincel-bar button { min-height: 44px; border-radius: 9px; padding: 5px 4px; }
+.propuestas-scroll { gap: 10px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.chip { padding: 5px 8px; font-size: 12px; }
+.usar-propuesta { bottom: 8px; }
+.proximo-grande { font-size: 24px; }
+.proximo-hora { font-size: 18px; }
+.checks label { min-height: 46px; padding: 6px 8px; border-radius: 11px; }
+.barra-guardar { bottom: 8px; }
+table { min-width: 760px; }
+th, td { padding: 6px; }
+table.mapa { min-width: 980px; font-size: 13px; }
+table.mapa .enc-fecha th { font-size: 15px; padding: 4px 3px; }
+table.mapa .enc-dia th { padding: 4px 3px; }
+td.nombre-persona { min-width: 160px; padding: 6px 8px; }
+td.nombre-persona strong { font-size: 14px; }
+td.celda { min-width: 92px; height: 48px; }
+.celda-btn { min-height: 48px; padding: 4px 16px 4px 4px; }
+.celda-txt { font-size: 15px; }
+td.horas-total { font-size: 16px; padding: 4px 6px; }
+.meta-fila { display: grid; grid-template-columns: minmax(92px, .8fr) 1.6fr; gap: 8px; align-items: center; }
+.meta-nombre { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.opciones-turno { gap: 6px; }
+.mini-mapa-wrap { border-radius: 8px; }
+table.mini-mapa { min-width: 338px; font-size: 11.5px; }
+table.mini-mapa th, table.mini-mapa td { padding: 0; }
+table.mini-mapa thead th { padding: 4px 2px; font-size: 11px; }
+table.mini-mapa td { min-width: 40px; height: 42px; }
+table.mini-mapa .mini-nombre { min-width: 58px; max-width: 58px; padding: 4px 5px; font-size: 11.5px; }
+.mini-turno-btn {
+  width: 100%; min-height: 42px; height: 100%; border: 0; border-radius: 0;
+  background: transparent; color: inherit; font: inherit; font-weight: 750;
+  padding: 3px 1px; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+}
+.mini-turno-btn:active { background: rgba(255,255,255,.45); }
+table.mini-mapa td.mini-descanso .mini-turno-btn { font-size: 8.5px; letter-spacing: 0; }
+table.mini-mapa td.mini-peticion .mini-turno-btn { font-size: 8.5px; letter-spacing: 0; }
+
+@media (max-width: 820px) {
+  body { font-size: 15px; }
+  .wrap { padding: 10px 10px calc(84px + env(safe-area-inset-bottom)); }
+  .top .wrap { padding: 7px 10px; }
+  .top h1 { font-size: 17px; }
+  .card { padding: 11px; border-radius: 13px; }
+  .nav-bottom { padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); }
+  .nav-bottom button { min-height: 50px; font-size: 12px; border-radius: 10px; }
+  .pincel-bar { left: 6px; right: 6px; bottom: calc(62px + env(safe-area-inset-bottom)); }
+  .modo-dia, .modo-semana { padding-bottom: 58px; }
+  .propuestas-scroll { margin: 0 -10px; padding-left: 10px; padding-right: 10px; padding-bottom: 6px; }
+  .propuesta { flex-basis: 94%; }
+  .usar-propuesta { bottom: calc(68px + env(safe-area-inset-bottom)); }
+  .barra-guardar { bottom: calc(68px + env(safe-area-inset-bottom)); }
+  .modal { max-height: 92dvh; border-radius: 16px 16px 0 0; padding: 14px 12px calc(14px + env(safe-area-inset-bottom)); }
+  .modal .grid button { min-height: 48px; font-size: 15px; }
+  #toast { bottom: calc(126px + env(safe-area-inset-bottom)); }
+  .login { margin: 3vh 10px; }
+  input, select, textarea { font-size: 16px; }
+}
+.meta-fila { grid-template-columns: minmax(76px, .65fr) 1.8fr; }
+.segmentado-3 button { font-size: 13px; line-height: 1.1; padding: 5px 2px; white-space: nowrap; }
+@media (max-width: 820px) {
+  .propuesta { flex-basis: calc(100% - 16px); }
+}
+table.mini-mapa { min-width: 326px; }
+table.mini-mapa td { min-width: 38px; }
+table.mini-mapa .mini-nombre { min-width: 54px; max-width: 54px; }
+[hidden] { display: none !important; }
+table.mini-mapa { table-layout: fixed; width: 100%; min-width: 0; }
+table.mini-mapa th, table.mini-mapa td { overflow: hidden; }
+table.mini-mapa .mini-nombre { width: 54px; }
+.mini-turno-btn { white-space: nowrap; overflow: hidden; text-overflow: clip; padding-left: 0; padding-right: 0; }
+table.mini-mapa td.mini-descanso .mini-turno-btn,
+table.mini-mapa td.mini-peticion .mini-turno-btn { font-size: 7.5px; letter-spacing: -.02em; }

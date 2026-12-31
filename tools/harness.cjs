@@ -394,4 +394,67 @@ const rosalbaReactivada = generarPropuestas({
 });
 assert.ok(rosalbaReactivada[0].resumen.personas.some((x) => x.nombre === 'Rosalba'), 'Rosalba reactivada no volvió');
 
+
+const equipoMetas = [
+  ...equipo.slice(0, 4),
+  { empleado: '5', nombre: 'José', jornada: 'parcial' },
+  { empleado: '6', nombre: 'Carlos', jornada: 'parcial' }
+];
+for (const prop of revisarPropuestas(generarPropuestas({
+  semana: '2027-01-04', personas: equipoMetas, peticiones: [], eventos: [],
+  metasParciales: { 5: { tipo: '46' }, 6: { tipo: '24' } }
+}))) {
+  const jose = prop.resumen.personas.find((x) => x.nombre === 'José');
+  const carlos = prop.resumen.personas.find((x) => x.nombre === 'Carlos');
+  assert.equal(jose.meta.tipo, '46', prop.nombre + ' meta de José');
+  assert.equal(jose.horas, 46, prop.nombre + ' José meta 46 quedó en ' + jose.horas);
+  assert.ok(carlos.horas >= 24, prop.nombre + ' Carlos meta 24 quedó en ' + carlos.horas);
+  for (const x of prop.resumen.personas) {
+    if (x.jornada !== 'parcial') assert.equal(x.horas, 46, prop.nombre + ' ' + x.nombre + ' ' + x.horas);
+  }
+}
+for (const prop of revisarPropuestas(generarPropuestas({
+  semana: '2027-01-04', personas: equipo, peticiones: [], eventos: [],
+  metasParciales: { 5: { tipo: '46' }, 6: { tipo: '24' } }
+}))) {
+  const jose = prop.resumen.personas.find((x) => x.nombre === 'José');
+  assert.equal(jose.horas, 40, prop.nombre + ' José solo turnos T quedó en ' + jose.horas);
+  assert.ok(prop.resumen.avisos.some((a) => a.includes('José') && a.includes('solo permiten 40 h')),
+    prop.nombre + ' no explicó la meta 46 imposible: ' + prop.resumen.avisos.join(' / '));
+  for (const [fecha, turno] of Object.entries(prop.turnos['5'])) {
+    assert.ok(validarRestriccion(equipo[4].restricciones, fecha, turno).ok,
+      prop.nombre + ' violó restricción de José ' + fecha);
+  }
+}
+const equipoHuecos = [
+  equipo[0], equipo[1], equipo[2],
+  { empleado: '5', nombre: 'José', jornada: 'parcial' },
+  { empleado: '6', nombre: 'Carlos', jornada: 'parcial' }
+];
+const conMas = generarPropuestas({
+  semana: '2027-01-04', personas: equipoHuecos, peticiones: [], eventos: [],
+  metasParciales: { 5: { tipo: 'mas' }, 6: { tipo: '24' } }
+});
+const con24 = generarPropuestas({
+  semana: '2027-01-04', personas: equipoHuecos, peticiones: [], eventos: [],
+  metasParciales: { 5: { tipo: '24' }, 6: { tipo: '24' } }
+});
+revisarPropuestas(conMas);
+const menosExtraMas = conMas.find((x) => x.id === 'menos-extra');
+const menosExtra24 = con24.find((x) => x.id === 'menos-extra');
+const joseMas = menosExtraMas.resumen.personas.find((x) => x.nombre === 'José');
+const jose24 = menosExtra24.resumen.personas.find((x) => x.nombre === 'José');
+assert.equal(joseMas.meta.tipo, 'mas');
+assert.ok(joseMas.horas > 24, 'más de 24 no rellenó huecos: ' + joseMas.horas);
+assert.ok(joseMas.horas > jose24.horas,
+  'más de 24 no se usó antes que 24: ' + joseMas.horas + ' vs ' + jose24.horas);
+assert.ok(!menosExtraMas.resumen.avisos.some((a) => a.includes('José hace')),
+  'más de 24 no debe avisar como extra: ' + menosExtraMas.resumen.avisos.join(' / '));
+for (const prop of conMas) {
+  for (const x of prop.resumen.personas) {
+    if (x.jornada === 'parcial') assert.ok(x.horas >= 24, prop.nombre + ' ' + x.nombre + ' ' + x.horas);
+    else assert.equal(x.horas, 46, prop.nombre + ' ' + x.nombre + ' ' + x.horas);
+  }
+}
+
 console.log('harness ok');

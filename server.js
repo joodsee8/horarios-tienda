@@ -5,7 +5,8 @@ const path = require('path');
 const { MongoClient, ObjectId } = require('mongodb');
 const {
   TURNOS, DIAS, validarRestriccion, normalizarRestricciones, resumenSemana,
-  horasTurno, enOperacion, validarCandidatoReglasDuras, violacionesReglasDuras
+  horasTurno, enOperacion, validarCandidatoReglasDuras, violacionesReglasDuras,
+  normalizarMetasParciales
 } = require('./lib/logic');
 const { REGLAS_BASE, generarPropuestas } = require('./lib/propuestas');
 
@@ -391,7 +392,8 @@ app.get('/api/week', auth, async (req, res) => {
     .filter((p) => { const dueno = users.find((u) => u.empleado === p.empleado); return dueno ? enOperacion(dueno) : enOperacion({ nombre: p.nombre }); })
     .filter((p) => p.desde <= fin && p.hasta >= semana)
     .map((p) => ({ id: String(p._id), empleado: p.empleado, nombre: p.nombre, tipo: p.tipo, desde: p.desde, hasta: p.hasta, estado: p.estado }));
-  return res.json({ semana, publicado, personas, peticiones });
+  return res.json({ semana, publicado, personas, peticiones,
+    metasParciales: req.user.rol === 'gerencia' ? normalizarMetasParciales((week && week.metasParciales) || {}, users) : {} });
 });
 
 function fechaEnSemana(semana, fecha) {
@@ -545,10 +547,30 @@ app.put('/api/week/reglas', auth, soloGerencia, async (req, res) => {
   return res.json({ ok: true, reglas });
 });
 
+async function guardarMetas(tienda, semana, metas, users) {
+  const limpias = normalizarMetasParciales(metas || {}, users);
+  await db.collection('weeks').updateOne(
+    { tienda, semana },
+    { $set: { tienda, semana, metasParciales: limpias } },
+    { upsert: true }
+  );
+  return limpias;
+}
+
+app.put('/api/week/metas', auth, soloGerencia, async (req, res) => {
+  const semana = req.body.semana;
+  if (!fechaValida(semana) || !req.body.metasParciales || typeof req.body.metasParciales !== 'object') {
+    return res.status(400).json({ error: 'Metas no válidas' });
+  }
+  const users = await db.collection('users').find({ tienda: req.user.tienda, activo: { $ne: false } }).toArray();
+  const metasParciales = await guardarMetas(req.user.tienda, semana, req.body.metasParciales, users);
+  return res.json({ ok: true, semana, metasParciales });
+});
+
 app.post('/api/week/propuestas', auth, soloGerencia, async (req, res) => {
   const semana = req.body.semana;
   if (!fechaValida(semana)) return res.status(400).json({ error: 'Semana no válida' });
-  const { users, restrictions, requests } = await datosSemana(req.user.tienda, semana);
+  const { users, restrictions, requests, week } = await datosSemana(req.user.tienda, semana);
   const fin = new Date(Date.parse(semana + 'T12:00:00Z') + 6 * 86400000).toISOString().slice(0, 10);
   const eventos = await db.collection('events').find({ tienda: req.user.tienda, fecha: { $gte: semana, $lte: fin } }).toArray();
   const porRestriccion = Object.fromEntries(restrictions.map((r) => [r.empleado, { dias: r.dias, desde: r.desde || '' }]));
@@ -557,14 +579,18 @@ app.post('/api/week/propuestas', auth, soloGerencia, async (req, res) => {
     enOperacion: enOperacion(u),
     restricciones: u.jornada === 'parcial' ? (porRestriccion[u.empleado] || null) : null
   }));
+  const metasParciales = req.body.metasParciales && typeof req.body.metasParciales === 'object'
+    ? await guardarMetas(req.user.tienda, semana, req.body.metasParciales, users)
+    : normalizarMetasParciales((week && week.metasParciales) || {}, users);
+  const contexto = await contextoBorde(req.user.tienda, semana);
   const propuestas = generarPropuestas({
-    semana, personas,
+    semana, personas, metasParciales,
     peticiones: requests.filter((p) => p.desde <= fin && p.hasta >= semana),
     eventos,
     reglas: req.body.reglas || await reglasTienda(req.user.tienda),
-    contexto: await contextoBorde(req.user.tienda, semana)
+    contexto
   });
-  return res.json({ semana, propuestas });
+  return res.json({ semana, propuestas, metasParciales, contexto });
 });
 
 app.post('/api/week/aplicar', auth, soloGerencia, async (req, res) => {
