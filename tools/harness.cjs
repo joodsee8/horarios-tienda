@@ -5,7 +5,7 @@ const {
 } = require('../lib/logic');
 const { generarPropuestas, coberturaDia } = require('../lib/propuestas');
 const {
-  puedeRegistrarA, puedeVerDesviacionesDe, personasEnTurno, resumenDesviaciones
+  cajaActivada, puedeRegistrarA, puedeVerDesviacionesDe, personasEnTurno, resumenDesviaciones
 } = require('../lib/desviaciones');
 
 const restricciones = {
@@ -598,5 +598,16 @@ assert.equal(resumenDesviaciones([
   { fecha: '2027-01-07', empleado: '2', tipo: 'extra', monto: 20, receptorEmpleado: '3', estado: 'REAL' }
 ], '3', '2027-01').deudaActiva, 20);
 
+
+assert.equal(cajaActivada(null), true);
+assert.equal(cajaActivada({}), true);
+assert.equal(cajaActivada({ cajaActivada: true }), true);
+assert.equal(cajaActivada({ cajaActivada: false }), false);
+const fs = require('fs');
+const servidor = fs.readFileSync(__dirname + '/../server.js', 'utf8');
+const frente = fs.readFileSync(__dirname + '/../public/app.js', 'utf8');
+assert.ok((servidor.match(/requiereCaja/g) || []).length >= 7, 'endpoints de Caja sin cierre por tienda');
+assert.ok(frente.includes("conCaja || id !== 'desviaciones'"), 'nav no oculta Caja');
+assert.ok(!frente.includes('Cortes de caja'), 'queda mención a Caja fuera de su vista');
 
 console.log('harness ok');

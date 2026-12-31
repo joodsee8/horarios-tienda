@@ -10,7 +10,7 @@ const {
 } = require('./lib/logic');
 const { REGLAS_BASE, generarPropuestas } = require('./lib/propuestas');
 const {
-  TIPOS_DESVIACION, mesDe, esEncargadoDelMes, puedeRegistrarA,
+  TIPOS_DESVIACION, cajaActivada, mesDe, esEncargadoDelMes, puedeRegistrarA,
   puedeVerDesviacionesDe, personasEnTurno, resumenDesviaciones
 } = require('./lib/desviaciones');
 
@@ -100,7 +100,7 @@ function usuarioPublico(u) {
     id: String(u._id), tienda: u.tienda, empleado: u.empleado, nombre: u.nombre,
     rol: u.rol, jornada: u.jornada, activo: u.activo !== false,
     color: u.color || '', cumpleanos: u.cumpleanos || '',
-    enOperacion: enOperacion(u),
+    enOperacion: enOperacion(u), cajaActivada: u.cajaActivada !== false,
     debeCambiarPassword: !!u.debeCambiarPassword
   };
 }
@@ -116,6 +116,7 @@ async function auth(req, res, next) {
   if (!payload) return res.status(401).json({ error: 'Sesión no válida' });
   const user = await db.collection('users').findOne({ _id: new ObjectId(payload.sub), activo: { $ne: false } });
   if (!user) return res.status(401).json({ error: 'Sesión no válida' });
+  user.cajaActivada = cajaActivada(await db.collection('settings').findOne({ tienda: user.tienda }));
   req.user = user;
   if (user.debeCambiarPassword && req.path !== '/api/change-password' && req.path !== '/api/me') {
     return res.status(403).json({ error: 'Cambia tu contraseña temporal', debeCambiarPassword: true });
@@ -125,6 +126,11 @@ async function auth(req, res, next) {
 
 function soloGerencia(req, res, next) {
   if (req.user.rol !== 'gerencia') return res.status(403).json({ error: 'Solo gerencia' });
+  return next();
+}
+
+function requiereCaja(req, res, next) {
+  if (req.user.cajaActivada === false) return res.status(404).json({ error: 'Ruta no encontrada' });
   return next();
 }
 
@@ -159,12 +165,13 @@ app.get('/api/setup-status', requiereDb, async (req, res) => {
 app.post('/api/setup', requiereDb, async (req, res) => {
   if (!SETUP_CODE || req.body.setupCode !== SETUP_CODE) return res.status(403).json({ error: 'Código de setup no válido' });
   if (!JWT_SECRET) return res.status(500).json({ error: 'Falta JWT_SECRET' });
-  const existe = await db.collection('users').countDocuments({ rol: 'gerencia' });
-  if (existe) return res.status(409).json({ error: 'La primera cuenta de gerencia ya existe' });
   const tienda = texto(req.body.tienda, 20);
   const empleado = texto(req.body.empleado, 30);
   const nombre = texto(req.body.nombre, 80);
   if (!tienda || !empleado || !nombre) return res.status(400).json({ error: 'Faltan tienda, número de empleado o nombre' });
+  const existe = await db.collection('users').countDocuments({ tienda, rol: 'gerencia' });
+  if (existe) return res.status(409).json({ error: 'Esa tienda ya tiene gerencia' });
+  const conCaja = req.body.cajaActivada !== false && req.body.cajaActivada !== 'false';
   const temporal = passwordTemporal();
   const doc = {
     tienda, empleado, nombre, rol: 'gerencia', jornada: 'completo', activo: true,
@@ -172,7 +179,10 @@ app.post('/api/setup', requiereDb, async (req, res) => {
   };
   try {
     const r = await db.collection('users').insertOne(doc);
-    return res.status(201).json({ usuario: usuarioPublico({ ...doc, _id: r.insertedId }), passwordTemporal: temporal });
+    await db.collection('settings').updateOne(
+      { tienda }, { $set: { tienda, cajaActivada: conCaja } }, { upsert: true }
+    );
+    return res.status(201).json({ usuario: usuarioPublico({ ...doc, _id: r.insertedId, cajaActivada: conCaja }), passwordTemporal: temporal });
   } catch {
     return res.status(409).json({ error: 'Ese número de empleado ya existe en la tienda' });
   }
@@ -186,6 +196,7 @@ app.post('/api/login', requiereDb, async (req, res) => {
   if (!user || !verificarPassword(String(req.body.password || ''), user.passwordHash)) {
     return res.status(401).json({ error: 'Tienda, empleado o contraseña no válidos' });
   }
+  user.cajaActivada = cajaActivada(await db.collection('settings').findOne({ tienda: user.tienda }));
   return res.json({ token: firmar({ sub: String(user._id) }), usuario: usuarioPublico(user) });
 });
 
@@ -202,6 +213,19 @@ app.post('/api/change-password', auth, async (req, res) => {
     { $set: { passwordHash: hashPassword(nueva), debeCambiarPassword: false } }
   );
   return res.json({ ok: true });
+});
+
+app.put('/api/tienda/caja', auth, soloGerencia, async (req, res) => {
+  const tienda = texto(req.body.tienda, 20) || req.user.tienda;
+  const propia = tienda === req.user.tienda;
+  if ((!propia || req.user.cajaActivada === false) && (!SETUP_CODE || req.body.setupCode !== SETUP_CODE)) {
+    return res.status(403).json({ error: 'Código de setup no válido' });
+  }
+  const conCaja = req.body.cajaActivada !== false && req.body.cajaActivada !== 'false';
+  await db.collection('settings').updateOne(
+    { tienda }, { $set: { tienda, cajaActivada: conCaja } }, { upsert: true }
+  );
+  return res.json({ ok: true, tienda, cajaActivada: conCaja });
 });
 
 app.get('/api/users', auth, soloGerencia, async (req, res) => {
@@ -232,7 +256,10 @@ app.post('/api/users', auth, soloGerencia, async (req, res) => {
   };
   try {
     const r = await db.collection('users').insertOne(doc);
-    return res.status(201).json({ usuario: usuarioPublico({ ...doc, _id: r.insertedId }), passwordTemporal: temporal });
+    await db.collection('settings').updateOne(
+      { tienda }, { $set: { tienda, cajaActivada: conCaja } }, { upsert: true }
+    );
+    return res.status(201).json({ usuario: usuarioPublico({ ...doc, _id: r.insertedId, cajaActivada: conCaja }), passwordTemporal: temporal });
   } catch {
     return res.status(409).json({ error: 'Ese número de empleado ya existe en la tienda' });
   }
@@ -583,7 +610,7 @@ app.post('/api/week/propuestas', auth, soloGerencia, async (req, res) => {
   const porRestriccion = Object.fromEntries(restrictions.map((r) => [r.empleado, { dias: r.dias, desde: r.desde || '' }]));
   const personas = users.map((u) => ({
     empleado: u.empleado, nombre: u.nombre, jornada: u.jornada, rol: u.rol, color: u.color || '',
-    enOperacion: enOperacion(u),
+    enOperacion: enOperacion(u), cajaActivada: u.cajaActivada !== false,
     restricciones: u.jornada === 'parcial' ? (porRestriccion[u.empleado] || null) : null
   }));
   const metasParciales = req.body.metasParciales && typeof req.body.metasParciales === 'object'
@@ -702,7 +729,7 @@ function movimientoPublico(m) {
   };
 }
 
-app.get('/api/desviaciones', auth, async (req, res) => {
+app.get('/api/desviaciones', auth, requiereCaja, async (req, res) => {
   const hoyMx = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Mexico_City' }).format(new Date());
   const fecha = fechaValida(req.query.fecha) ? req.query.fecha : hoyMx;
   const mes = mesValido(req.query.mes) ? req.query.mes : mesDe(fecha);
@@ -736,7 +763,7 @@ app.get('/api/desviaciones', auth, async (req, res) => {
   });
 });
 
-app.put('/api/desviaciones/encargado', auth, soloGerencia, async (req, res) => {
+app.put('/api/desviaciones/encargado', auth, requiereCaja, soloGerencia, async (req, res) => {
   const mes = req.body.mes;
   if (!mesValido(mes)) return res.status(400).json({ error: 'Mes no válido' });
   if (!req.body.empleado) {
@@ -755,7 +782,7 @@ app.put('/api/desviaciones/encargado', auth, soloGerencia, async (req, res) => {
   return res.json({ ok: true, encargado: { mes, empleado: user.empleado, nombre: user.nombre } });
 });
 
-app.post('/api/desviaciones', auth, async (req, res) => {
+app.post('/api/desviaciones', auth, requiereCaja, async (req, res) => {
   const fecha = req.body.fecha;
   const tipo = texto(req.body.tipo, 20);
   const monto = Math.round(Number(req.body.monto) * 100) / 100;
@@ -822,7 +849,7 @@ async function movimientoEditable(req, res) {
   return mov;
 }
 
-app.patch('/api/desviaciones/:id', auth, async (req, res) => {
+app.patch('/api/desviaciones/:id', auth, requiereCaja, async (req, res) => {
   const mov = await movimientoEditable(req, res);
   if (!mov) return undefined;
   const cambios = {};
@@ -840,7 +867,7 @@ app.patch('/api/desviaciones/:id', auth, async (req, res) => {
   return res.json({ ok: true });
 });
 
-app.post('/api/desviaciones/:id/estado', auth, soloGerencia, async (req, res) => {
+app.post('/api/desviaciones/:id/estado', auth, requiereCaja, soloGerencia, async (req, res) => {
   if (!['APROBADO', 'NO REAL', 'REAL'].includes(req.body.estado)) {
     return res.status(400).json({ error: 'Estado no válido' });
   }
@@ -853,7 +880,7 @@ app.post('/api/desviaciones/:id/estado', auth, soloGerencia, async (req, res) =>
   return res.json({ ok: true });
 });
 
-app.delete('/api/desviaciones/:id', auth, async (req, res) => {
+app.delete('/api/desviaciones/:id', auth, requiereCaja, async (req, res) => {
   const mov = await movimientoEditable(req, res);
   if (!mov) return undefined;
   await db.collection('desviaciones').deleteOne({ _id: mov._id });

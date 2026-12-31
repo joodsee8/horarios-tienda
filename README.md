@@ -21,7 +21,7 @@ Ver `.env.example`:
 - `MONGODB_URI` — cadena de conexión de MongoDB Atlas
 - `MONGODB_DB` — nombre de la base, por ejemplo `horarios_tienda`
 - `JWT_SECRET` — secreto largo y aleatorio para firmar sesiones
-- `SETUP_CODE` — código que solo se usa una vez para crear la primera cuenta de gerencia
+- `SETUP_CODE` — código para crear la gerencia de una tienda nueva
 - `PORT` — lo pone Render; en local, `3000`
 - `CORS_ORIGIN` — URL del frontend en Vercel, por ejemplo `https://horarios-tienda.vercel.app`
 
@@ -89,15 +89,15 @@ window.API_BASE = 'https://TU-SERVICIO.onrender.com';
 
 Si no quieres Vercel, la URL de Render ya trae todo funcionando.
 
-## Primera cuenta de gerencia
+## Gerencia de una tienda
 
-1. Abre la página y toca **Crear primera cuenta de gerencia**.
-2. Escribe el `SETUP_CODE` que pusiste en Render, número de tienda, número de empleado y nombre.
+1. Abre la página y toca **Nueva tienda**.
+2. Escribe el `SETUP_CODE` que pusiste en Render, número de tienda, número de empleado, nombre y si esa tienda lleva **Caja** activada o sin Caja.
 3. La página muestra una contraseña temporal una sola vez. Guárdala.
 4. Entra con tienda + número de empleado + contraseña temporal. Te pide cambiarla al primer ingreso.
-5. Ya dentro, en **Equipo** crea las cuentas del equipo: nombre, número de empleado, rol, jornada (completo 46 h exactas o parcial mín. 24 h), cumpleaños y color en el mapa. El color y el cumpleaños se pueden cambiar después en la tarjeta de cada persona; si no se pone color, la página asigna uno estable por persona. Cada cuenta sale con su contraseña temporal para entregar; también la cambian al primer ingreso.
+5. Ya dentro, en **Equipo** crea las cuentas del equipo de esa tienda. Cada cuenta sale con su contraseña temporal para entregar; también la cambian al primer ingreso.
 
-El setup solo funciona si todavía no existe ninguna cuenta de gerencia. Después de crearla, el `SETUP_CODE` ya no sirve para crear otra; puedes cambiarlo o quitarlo de Render.
+El setup solo crea gerencia en una tienda que todavía no tiene gerencia; no toca las demás tiendas. La tienda actual lleva Caja activada por defecto. Si una tienda queda sin Caja, ni su gerencia ni su equipo ven Caja en ningún lado y el servidor rechaza esos endpoints para esa tienda. Para cambiar el ajuste de otra tienda, desde una gerencia con Caja: **Más → Caja → Otra tienda**, con el `SETUP_CODE`.
 
 ## Uso rápido
 
