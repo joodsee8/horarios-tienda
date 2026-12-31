@@ -16,6 +16,10 @@ let propuestas = [];
 let reglas = null;
 let copia = null;
 let pintando = false;
+let diaSel = (new Date().getDay() + 6) % 7;
+let modoHorario = window.innerWidth <= 820 ? 'dia' : 'semana';
+let scrollGuardado = null;
+let pintarCeldaPorClave = {};
 
 function esc(v) {
   return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -77,7 +81,7 @@ function pantallaLogin(modo) {
     <form id="formLogin" class="grid">
       ${setup ? '<label>Código de setup<input name="setupCode" required autocomplete="off"></label>' : ''}
       <label>Número de tienda<input name="tienda" required inputmode="numeric"></label>
-      <label>Número de empleado<input name="empleado" required></label>
+      <label>Número de empleado<input name="empleado" required inputmode="numeric" autocomplete="username"></label>
       ${setup ? '<label>Nombre<input name="nombre" required></label>' : '<label>Contraseña<input name="password" type="password" required autocomplete="current-password"></label>'}
       <button class="primary">${setup ? 'Crear gerencia' : 'Entrar'}</button>
     </form>
@@ -157,14 +161,16 @@ function festivos() {
 }
 
 function nav() {
+  const pendientes = peticiones.filter((p) => p.estado === 'pendiente' && p.hasta >= iso(new Date())).length;
   const items = usuario.rol === 'gerencia'
-    ? [['dashboard', 'Dashboard'], ['horario', 'Horario'], ['equipo', 'Equipo'], ['eventos', 'Fechas']]
-    : [['inicio', 'Inicio'], ['mi-horario', 'Mi horario'], ['peticiones', 'Peticiones'], ...(usuario.jornada === 'parcial' ? [['restricciones', 'Restricciones']] : [])];
-  return `<header class="top"><div class="wrap grid">
-    <div class="row spread"><div><h1>Horarios de la semana</h1><div class="muted">${esc(usuario.nombre)} · Tienda ${esc(usuario.tienda)} · ${usuario.rol === 'gerencia' ? 'Gerencia' : usuario.jornada === 'parcial' ? 'Parcial · mín. 24 h' : 'Completo · 46 h exactas'}</div></div>
-    <button id="salir">Salir</button></div>
-    <nav class="row">${items.map(([id, txt]) => `<button data-vista="${id}" class="${vista === id ? 'active' : ''}">${txt}</button>`).join('')}</nav>
-  </div></header>`;
+    ? [['dashboard', 'Inicio'], ['horario', 'Horario'], ['peticiones', 'Peticiones'], ['equipo', 'Equipo'], ['mas', 'Más']]
+    : [['inicio', 'Inicio'], ['mi-horario', 'Horario'], ['peticiones', 'Pedir día'], ...(usuario.jornada === 'parcial' ? [['restricciones', 'Restricciones']] : [['mas', 'Más']])];
+  const boton = ([id, txt]) => `<button data-vista="${id}" class="${vista === id ? 'active' : ''}">${txt}${id === 'peticiones' && usuario.rol === 'gerencia' && pendientes ? `<span class="nav-badge">${pendientes}</span>` : ''}</button>`;
+  return `<header class="top"><div class="wrap fila-top">
+    <div><h1>Horarios</h1><div class="muted">${esc(usuario.nombre)} · Tienda ${esc(usuario.tienda)} · ${usuario.rol === 'gerencia' ? 'Gerencia' : usuario.jornada === 'parcial' ? 'Parcial · mín. 24 h' : 'Completo · 46 h'}</div></div>
+    <nav class="nav-top">${items.map(boton).join('')}<button id="salir">Salir</button></nav>
+  </div></header>
+  <nav class="nav-bottom">${items.map(boton).join('')}</nav>`;
 }
 
 async function pintar() {
@@ -176,7 +182,9 @@ async function pintar() {
   else if (vista === 'inicio') contenido = await vistaInicio();
   else if (vista === 'peticiones') contenido = vistaPeticiones();
   else if (vista === 'restricciones') contenido = await vistaRestricciones();
+  else if (vista === 'mas') contenido = vistaMas();
   app(nav() + `<div class="wrap grid">${contenido}</div>`);
+  if (scrollGuardado !== null) { window.scrollTo(0, scrollGuardado); scrollGuardado = null; }
   document.getElementById('salir').onclick = () => {
     token = '';
     usuario = null;
@@ -187,6 +195,17 @@ async function pintar() {
   enlazar();
 }
 
+function repintarMismoLugar() { scrollGuardado = window.scrollY; pintar(); }
+
+function vistaMas() {
+  return `<section class="grid">
+    ${usuario.rol === 'gerencia' ? vistaEventos() : `<div class="card grid"><h2>${esc(usuario.nombre)}</h2>
+      <div class="muted">Tienda ${esc(usuario.tienda)} · Empleado ${esc(usuario.empleado)}</div>
+      ${usuario.jornada === 'parcial' ? '<button data-ir="restricciones" class="primary">Mis restricciones</button>' : ''}</div>`}
+    <button id="salirMas" class="danger grande">Salir de mi cuenta</button>
+  </section>`;
+}
+
 function tarjetaPeticion(p, acciones) {
   const hoy = iso(new Date());
   const pronto = p.desde <= sumarDias(hoy, 7) && p.hasta >= hoy;
@@ -194,7 +213,7 @@ function tarjetaPeticion(p, acciones) {
     <div class="row spread"><strong>${esc(p.nombre)}</strong><span class="badge ${p.estado === 'aprobada' ? 'ok' : 'warn'}">${p.estado}</span></div>
     <div>${p.tipo === 'vacaciones' ? 'Vacaciones' : 'Día libre'} · ${fmtFecha(p.desde)}${p.hasta !== p.desde ? ' al ' + fmtFecha(p.hasta) : ''} ${pronto ? '<span class="badge bad">esta semana</span>' : ''}</div>
     ${p.nota ? `<div class="muted">${esc(p.nota)}</div>` : ''}
-    ${acciones && usuario.rol === 'gerencia' ? `<div class="row"><button class="primary" data-aprobar="${p.id}">Aprobar</button><button class="danger" data-rechazar="${p.id}">Rechazar</button></div>` : ''}
+    ${acciones && usuario.rol === 'gerencia' ? `<div class="acciones-dobles"><button class="primary grande" data-aprobar="${p.id}">Aprobar</button><button class="danger grande" data-rechazar="${p.id}">Rechazar</button></div>` : ''}
     ${acciones && usuario.rol !== 'gerencia' && p.empleado === usuario.empleado ? `<div class="row"><button class="danger" data-cancelar="${p.id}">Cancelar petición</button></div>` : ''}
   </article>`;
 }
@@ -206,16 +225,26 @@ function vistaDashboard() {
   const fechas = [
     ...festivos().map((f) => ({ ...f, tipo: 'Festivo' })),
     ...eventos.filter((e) => e.fecha >= hoy).map((e) => ({ ...e, tipo: 'Fecha importante' }))
-  ].sort((a, b) => a.fecha.localeCompare(b.fecha)).slice(0, 12);
+  ].sort((a, b) => a.fecha.localeCompare(b.fecha));
+  const proxima = fechas[0];
+  const lunes = lunesDe(new Date());
   return `<section class="grid">
-    <div class="grid grid2">
-      <div class="card"><h2>Peticiones pendientes</h2><p class="muted">${pendientes.length} por revisar</p></div>
-      <div class="card"><h2>Próximos 7 días</h2><p class="muted">${proximas.length} días pedidos cerca</p></div>
+    <div class="card grid urgente">
+      <div class="row spread"><h2>Peticiones por revisar</h2><span class="badge ${pendientes.length ? 'bad' : 'ok'}">${pendientes.length}</span></div>
+      ${pendientes.length ? pendientes.map((p) => tarjetaPeticion(p, true)).join('') : '<p class="muted">Nada pendiente. Todo al día.</p>'}
     </div>
-    <h2>Por aprobar o rechazar</h2>
-    ${pendientes.length ? `<div class="grid grid2">${pendientes.map((p) => tarjetaPeticion(p, true)).join('')}</div>` : '<div class="card muted">Nada pendiente.</div>'}
+    <div class="grid grid2">
+      <article class="card grid"><span class="badge">${proxima ? proxima.tipo : 'Fechas'}</span>
+        <h3>${proxima ? esc(proxima.titulo) : 'Sin fechas próximas'}</h3>
+        <div>${proxima ? fmtFecha(proxima.fecha) : ''}</div>
+        <button data-ir="mas" class="grande">Ver fechas</button></article>
+      <article class="card grid"><span class="badge">Semana actual</span>
+        <h3>${fmtFecha(lunes)} al ${fmtFecha(sumarDias(lunes, 6))}</h3>
+        <div class="muted">${proximas.length} día(s) pedidos esta semana</div>
+        <button data-ir="horario" class="primary grande">Armar horario</button></article>
+    </div>
     <h2>Festivos y fechas importantes</h2>
-    <div class="grid grid2">${fechas.map((f) => `<article class="card"><span class="badge">${f.tipo}</span><h3>${esc(f.titulo)}</h3><div>${fmtFecha(f.fecha)}</div>${f.nota ? `<div class="muted">${esc(f.nota)}</div>` : ''}</article>`).join('') || '<div class="card muted">Sin fechas próximas.</div>'}</div>
+    <div class="grid grid2">${fechas.slice(0, 12).map((f) => `<article class="card"><span class="badge">${f.tipo}</span><h3>${esc(f.titulo)}</h3><div>${fmtFecha(f.fecha)}</div>${f.nota ? `<div class="muted">${esc(f.nota)}</div>` : ''}</article>`).join('') || '<div class="card muted">Sin fechas próximas.</div>'}</div>
     <h2>Peticiones próximas</h2>
     ${proximas.length ? `<div class="grid grid2">${proximas.map((p) => tarjetaPeticion(p, false)).join('')}</div>` : '<div class="card muted">Nadie pidió días esta semana.</div>'}
   </section>`;
@@ -378,14 +407,28 @@ function coberturaCelda(dias) {
 
 function panelPropuestas() {
   if (!propuestas.length) return '';
-  return `<div class="grid grid2">${propuestas.map((prop, i) => `<article class="card grid">
-    <div class="row spread"><h3>${esc(prop.nombre)}</h3><button class="primary" data-usar-propuesta="${i}">Usar esta</button></div>
-    <div class="grid" style="gap:4px">${prop.resumen.personas.map((x) => `<div style="background:${colorPersona(x)};padding:5px 9px;border-radius:7px">${esc(x.nombre)} · <strong class="${x.jornada === 'parcial' ? (x.horas >= 24 ? 'oktext' : 'alert') : (x.horas === 46 ? 'oktext' : 'alert')}">${x.horas} h</strong> · ${x.turnosT} T${x.horasLibres ? ' + ' + x.horasLibres + ' libres' : ''} · ${x.descansos} descansos</div>`).join('')}</div>
-    <div class="muted">12–20 por día: ${prop.resumen.cobertura.map((c) => c.mediodia + '/' + c.objetivoMediodia).join(' · ')}</div>
-    <div class="muted">Noche por día: ${prop.resumen.cobertura.map((c) => c.noche).join(' · ')}</div>
+  return `<h2>Propuestas</h2><div class="propuestas-scroll">${propuestas.map((prop, i) => {
+    const completos = prop.resumen.personas.filter((x) => x.jornada !== 'parcial');
+    const parciales = prop.resumen.personas.filter((x) => x.jornada === 'parcial');
+    const completosOk = completos.filter((x) => x.horas === 46).length;
+    const parcialesOk = parciales.filter((x) => x.horas >= 24).length;
+    const coberturaMin = Math.min(...prop.resumen.cobertura.map((c) => c.mediodia));
+    return `<article class="card grid propuesta">
+    <h3>${esc(prop.nombre)}</h3>
+    <div class="resumen-chips">
+      <span class="chip ${completosOk === completos.length ? 'chip-ok' : 'chip-mal'}">Completos 46 h: ${completosOk}/${completos.length}</span>
+      <span class="chip ${parcialesOk === parciales.length ? 'chip-ok' : 'chip-mal'}">Parciales 24+: ${parcialesOk}/${parciales.length}</span>
+      <span class="chip">12–20 mínimo: ${coberturaMin}</span>
+      <span class="chip ${prop.resumen.huecos.length ? 'chip-mal' : 'chip-ok'}">${prop.resumen.huecos.length ? prop.resumen.huecos.length + ' hueco(s)' : 'Sin huecos'}</span>
+    </div>
     ${prop.resumen.huecos.map((h) => `<div class="alert">${esc(h)}</div>`).join('')}
     ${prop.resumen.avisos.map((a) => `<div class="muted">${esc(a)}</div>`).join('')}
-  </article>`).join('')}</div>`;
+    <div class="grid" style="gap:4px">${prop.resumen.personas.map((x) => `<div style="background:${colorPersona(x)};padding:8px 10px;border-radius:8px">${esc(x.nombre)} · <strong class="${x.jornada === 'parcial' ? (x.horas >= 24 ? 'oktext' : 'alert') : (x.horas === 46 ? 'oktext' : 'alert')}">${x.horas} h</strong> · ${x.turnosT} T${x.horasLibres ? ' + ' + x.horasLibres + ' libres' : ''} · ${x.descansos} descansos</div>`).join('')}</div>
+    <div class="muted">12–20 por día: ${prop.resumen.cobertura.map((c) => c.mediodia + '/' + c.objetivoMediodia).join(' · ')}</div>
+    <div class="muted">Noche por día: ${prop.resumen.cobertura.map((c) => c.noche).join(' · ')}</div>
+    <button class="primary grande usar-propuesta" data-usar-propuesta="${i}">Usar esta propuesta</button>
+  </article>`;
+  }).join('')}</div>`;
 }
 
 function formReglas() {
@@ -444,27 +487,62 @@ async function vistaHorario() {
       <td class="horas-total ${claseHoras(p)}" style="background:${colorPersona(p)}">${p.resumen.horas}<span>/${p.jornada === 'parcial' ? '24 mín.' : '46'}</span></td>
     </tr>`;
   }).join('');
-  const pinceles = [['rotar', 'Rotar'], ['T1', 'T1'], ['T2', 'T2'], ['T3', 'T3'], ['descanso', 'Descanso']];
-  return `<section class="grid">
+  const pinceles = [['rotar', 'Rotar'], ['T1', 'T1'], ['T2', 'T2'], ['T3', 'T3'], ['descanso', 'Desc.']];
+  const fechaSel = dias[diaSel];
+  const turnosSel = semanaData.personas.map((p) => p.turnos[fechaSel]).filter(Boolean);
+  const cuentaSel = (tipo) => turnosSel.filter((t) => t.tipo === tipo).length;
+  const tarjetasDia = semanaData.personas.map((p) => {
+    const t = p.turnos[fechaSel];
+    const pidio = semanaData.peticiones.filter((x) => x.empleado === p.empleado && fechaSel >= x.desde && fechaSel <= x.hasta);
+    const alertas = [...p.resumen.alertas];
+    if (t && pidio.length) alertas.push('Turno en día pedido libre');
+    return `<article class="tarjeta-persona" style="background:${colorPersona(p)}">
+      <div class="tarjeta-cabeza">
+        <div><strong>${esc(p.nombre)}</strong><div class="persona-meta">${p.jornada === 'parcial' ? 'Parcial' : 'Completo'} · ${p.resumen.turnosT} T${p.resumen.horasLibres ? ' + ' + p.resumen.horasLibres + ' libres' : ''}</div></div>
+        <span class="total-semana ${claseHoras(p)}">${p.resumen.horas} h<span>/${p.jornada === 'parcial' ? '24 mín.' : '46'}</span></span>
+      </div>
+      ${p.jornada === 'parcial' && !p.restricciones ? '<span class="badge warn">restricciones sin registrar</span>' : ''}
+      ${p.jornada === 'parcial' && p.restricciones ? resumenRestriccionDia(p, fechaSel) : ''}
+      ${pidio.map((x) => `<span class="badge warn">${x.tipo === 'vacaciones' ? 'Vacaciones' : 'Día libre'} · ${esc(x.estado)}</span>`).join('')}
+      ${gerencia
+        ? `<div class="turno-fila"><button class="turno-grande ${claseCelda(t, pidio)}" style="background:${fondoCelda(p, t, pidio)}" data-turno="${esc(p.empleado)}|${fechaSel}" title="${esc(textoTurno(t))}">${celdaInterior(t, pidio)}</button>
+           <button class="libre-grande" data-libre="${esc(p.empleado)}|${fechaSel}">⋯<span>Libre</span></button></div>`
+        : `<div class="turno-grande ${claseCelda(t, pidio)}" style="background:${fondoCelda(p, t, pidio)}">${celdaInterior(t, pidio)}</div>`}
+      ${alertas.map((a) => `<div class="alert">${esc(a)}</div>`).join('')}
+    </article>`;
+  }).join('');
+  return `<section class="grid modo-${modoHorario} ${pincel !== 'rotar' ? 'pincel-activo' : ''}">
     <div class="card grid">
       <div class="row spread"><h2>Semana del ${fmtFecha(semana)} al ${fmtFecha(sumarDias(semana, 6))}</h2>
       <span class="badge ${semanaData.publicado ? 'ok' : 'warn'}">${semanaData.publicado ? 'Publicado' : 'Borrador'}</span></div>
-      <div class="row">
-        <button id="semanaAnterior">← Semana anterior</button>
-        <button id="semanaSiguiente">Semana siguiente →</button>
-        ${gerencia ? `<button id="proponer" class="primary">Proponer horario</button>
-        <button id="deshacer" ${pilaDeshacer.length ? '' : 'disabled'}>Deshacer</button>
-        <button id="copiarSemana">Copiar semana anterior</button>
-        <button id="publicar" class="primary">${semanaData.publicado ? 'Regresar a borrador' : 'Publicar'}</button>
-        <button id="descargarImagen">Descargar imagen</button>
-        <button id="copiarTexto">Copiar texto</button>` : ''}
+      <div class="semana-nav">
+        <button id="semanaAnterior" class="grande">← Anterior</button>
+        <button id="semanaSiguiente" class="grande">Siguiente →</button>
       </div>
-      ${gerencia ? `<div class="row"><span class="muted">Pincel:</span>${pinceles.map(([id, txt]) => `<button data-pincel="${id}" class="${pincel === id ? 'active' : ''}">${txt}</button>`).join('')}
-      <span class="muted">Clic rota T1→T2→T3→Descanso. Con pincel, arrastra para pintar.</span></div>` : ''}
+      ${gerencia ? `<div class="acciones-horario">
+        <button id="proponer" class="primary grande">Proponer horario</button>
+        <button id="publicar" class="primary grande">${semanaData.publicado ? 'Regresar a borrador' : 'Publicar'}</button>
+      </div>
+      <div class="fila-deslizable">
+        <button id="copiarSemana">Copiar semana anterior</button>
+        <button id="descargarImagen">Descargar imagen</button>
+        <button id="copiarTexto">Copiar texto</button>
+      </div>` : ''}
+      <div class="segmentado" role="tablist">
+        <button data-modo="dia" class="${modoHorario === 'dia' ? 'active' : ''}">Por día</button>
+        <button data-modo="semana" class="${modoHorario === 'semana' ? 'active' : ''}">Semana completa</button>
+      </div>
       ${!gerencia && !semanaData.publicado ? '<p class="muted">Esta semana todavía no está publicada.</p>' : ''}
     </div>
     ${gerencia ? formReglas() : ''}
     ${gerencia ? panelPropuestas() : ''}
+    <div class="vista-dia grid">
+      <div class="selector-dias">${dias.map((f, i) => `<button data-dia="${i}" class="${i === diaSel ? 'active' : ''}"><span>${DIAS_TXT[DIAS[i]].slice(0, 3)}</span><strong>${Number(f.slice(8))}</strong></button>`).join('')}</div>
+      <div class="cobertura-dia"><strong>${DIAS_TXT[DIAS[diaSel]]} ${fmtFecha(fechaSel)}</strong><span>t1 ${cuentaSel('T1')} · t2 ${cuentaSel('T2')} · t3 ${cuentaSel('T3')}</span></div>
+      ${gerencia ? '<p class="muted">Toca un turno para rotar T1→T2→T3→Descanso. Con pincel, desliza para pintar.</p>' : ''}
+      ${tarjetasDia || '<div class="card muted">Sin personas.</div>'}
+    </div>
+    <div class="vista-semana grid">
     <div class="leyenda muted">t1 6–14 · t2 14–22 · t3 22–6 · cada fila va en el color de la persona</div>
     <div class="tablewrap"><table class="mapa">
       <thead>
@@ -475,6 +553,8 @@ async function vistaHorario() {
       <tr class="plantilla"><td colspan="3">PLANTILLA AUTORIZADA</td><td>${semanaData.personas.length}</td>${dias.map(() => '<td></td>').join('')}<td></td></tr>
       ${gerencia ? `<tr class="fila-cobertura"><td colspan="4"><strong>Cobertura</strong></td>${coberturaCelda(dias)}<td></td></tr>` : ''}</tbody>
     </table></div>
+    </div>
+    ${gerencia ? `<div class="pincel-bar"><span>Pincel</span>${pinceles.map(([id, txt]) => `<button data-pincel="${id}" class="${pincel === id ? 'active' : ''}">${txt}</button>`).join('')}<button id="deshacer" title="Deshacer" aria-label="Deshacer" ${pilaDeshacer.length ? '' : 'disabled'}>↩</button></div>` : ''}
   </section>`;
 }
 
@@ -721,13 +801,13 @@ function vistaEquipo() {
       <h2>Nueva cuenta</h2>
       <div class="grid grid2">
         <label>Nombre<input name="nombre" required></label>
-        <label>Número de empleado<input name="empleado" required></label>
+        <label>Número de empleado<input name="empleado" required inputmode="numeric"></label>
         <label>Rol<select name="rol"><option value="empleado">Empleado</option><option value="gerencia">Gerencia</option></select></label>
         <label>Jornada<select name="jornada"><option value="completo">Completo · 46 h exactas</option><option value="parcial">Parcial · mín. 24 h</option></select></label>
         <label>Cumpleaños<input name="cumpleanos" type="date"></label>
         <label>Color en el mapa<input name="color" type="color" value="#8fce7a"></label>
       </div>
-      <button class="primary">Crear cuenta</button>
+      <button class="primary grande">Crear cuenta</button>
       <div id="temporal"></div>
     </form>
     <div class="grid grid2">${usuarios.map((u) => `<article class="card grid">
@@ -759,7 +839,7 @@ function vistaEventos() {
         <label>Título<input name="titulo" required></label>
       </div>
       <label>Nota<input name="nota"></label>
-      <button class="primary">Guardar</button>
+      <button class="primary grande">Guardar fecha</button>
     </form>
     <div class="grid grid2">${eventos.map((e) => `<article class="card grid"><strong>${esc(e.titulo)}</strong><div>${fmtFecha(e.fecha)}</div>${e.nota ? `<div class="muted">${esc(e.nota)}</div>` : ''}<button class="danger" data-borrar-evento="${e.id}">Borrar</button></article>`).join('') || '<div class="card muted">Sin fechas anotadas.</div>'}</div>
   </section>`;
@@ -774,10 +854,10 @@ async function vistaInicio() {
     : null;
   const mias = peticiones.filter((p) => p.empleado === usuario.empleado && p.hasta >= hoy);
   return `<section class="grid">
-    <div class="card grid"><h2>Hola, ${esc(usuario.nombre)}</h2>
-      ${proximo ? `<p>Próximo turno: <strong>${fmtFecha(proximo.f)} · ${esc(textoTurno(proximo.t))}</strong></p>` : '<p class="muted">Sin próximo turno publicado esta semana.</p>'}
-      <div class="row"><button data-ir="mi-horario" class="primary">Ver mi horario</button><button data-ir="peticiones">Pedir un día</button>
-      ${usuario.jornada === 'parcial' ? '<button data-ir="restricciones">Mis restricciones</button>' : ''}</div>
+    <div class="card grid proximo-turno" style="background:${colorPersona(usuario)}"><h2>Hola, ${esc(usuario.nombre)}</h2>
+      ${proximo ? `<div class="muted">Próximo turno</div><div class="proximo-grande">${fmtFecha(proximo.f)}</div><div class="proximo-hora">${esc(textoTurno(proximo.t))}</div>` : '<p>Sin próximo turno publicado esta semana.</p>'}
+      <div class="acciones-dobles"><button data-ir="mi-horario" class="primary grande">Ver mi horario</button><button data-ir="peticiones" class="grande">Pedir un día</button></div>
+      ${usuario.jornada === 'parcial' ? '<button data-ir="restricciones" class="grande">Mis restricciones</button>' : ''}
     </div>
     <h2>Mis peticiones</h2>
     ${mias.length ? `<div class="grid grid2">${mias.map((p) => tarjetaPeticion(p, true)).join('')}</div>` : '<div class="card muted">No tienes peticiones próximas.</div>'}
@@ -786,19 +866,35 @@ async function vistaInicio() {
 
 function vistaPeticiones() {
   const hoy = iso(new Date());
+  if (usuario.rol === 'gerencia') {
+    const pendientes = peticiones.filter((p) => p.estado === 'pendiente' && p.hasta >= hoy);
+    const proximas = peticiones.filter((p) => p.estado !== 'pendiente' && p.hasta >= hoy);
+    return `<section class="grid">
+      <h2>Por revisar</h2>
+      ${pendientes.length ? pendientes.map((p) => tarjetaPeticion(p, true)).join('') : '<div class="card muted">Nada pendiente.</div>'}
+      <h2>Próximas aprobadas</h2>
+      ${proximas.length ? proximas.map((p) => tarjetaPeticion(p, false)).join('') : '<div class="card muted">Sin peticiones próximas.</div>'}
+    </section>`;
+  }
   const mias = peticiones.filter((p) => p.empleado === usuario.empleado);
   const otros = peticiones.filter((p) => p.empleado !== usuario.empleado && p.hasta >= hoy);
   return `<section class="grid">
     <form id="formPeticion" class="card grid">
       <h2>Pedir día libre o vacaciones</h2>
+      <div class="fila-deslizable">
+        <button type="button" data-rapido="hoy">Hoy</button>
+        <button type="button" data-rapido="manana">Mañana</button>
+        <button type="button" data-rapido="sabado">Este sábado</button>
+        <button type="button" data-rapido="domingo">Este domingo</button>
+      </div>
       <div class="grid grid2">
         <label>Tipo<select name="tipo"><option value="dia-libre">Día libre</option><option value="vacaciones">Vacaciones</option></select></label>
         <label>Desde<input name="desde" type="date" required></label>
         <label>Hasta<input name="hasta" type="date"></label>
         <label>Nota<input name="nota"></label>
       </div>
-      <div id="duplicados" class="muted"></div>
-      <button class="primary">Enviar petición</button>
+      <div id="duplicados" class="alert"></div>
+      <button class="primary grande">Enviar petición</button>
     </form>
     <h2>Mis peticiones</h2>
     ${mias.length ? `<div class="grid grid2">${mias.map((p) => tarjetaPeticion(p, true)).join('')}</div>` : '<div class="card muted">Todavía no pides días.</div>'}
@@ -841,11 +937,19 @@ async function vistaRestricciones() {
       <button type="button" class="danger" id="quitarRestricciones">Quitar mis restricciones</button></div>` : ''}
     </div>
     ${DIAS.map(fila).join('')}
-    <button class="primary">Guardar restricciones</button>
+    <div class="barra-guardar"><button class="primary grande">Guardar restricciones</button></div>
   </form>`;
 }
 
 function enlazar() {
+  const salirMas = document.getElementById('salirMas');
+  if (salirMas) salirMas.onclick = () => document.getElementById('salir').click();
+  document.querySelectorAll('[data-dia]').forEach((b) => {
+    b.onclick = () => { diaSel = Number(b.dataset.dia); repintarMismoLugar(); };
+  });
+  document.querySelectorAll('[data-modo]').forEach((b) => {
+    b.onclick = () => { modoHorario = b.dataset.modo; repintarMismoLugar(); };
+  });
   document.querySelectorAll('[data-ir]').forEach((b) => { b.onclick = () => { vista = b.dataset.ir; pintar(); }; });
   document.querySelectorAll('[data-aprobar]').forEach((b) => {
     b.onclick = async () => { await api(`/api/requests/${b.dataset.aprobar}/decide`, { method: 'POST', body: { decision: 'aprobar' } }); await cargarBase(); pintar(); };
@@ -878,8 +982,9 @@ function enlazar() {
   const texto = document.getElementById('copiarTexto');
   if (texto) texto.onclick = async () => { await navigator.clipboard.writeText(textoHorario()); toast('Horario copiado'); };
   document.querySelectorAll('[data-pincel]').forEach((b) => {
-    b.onclick = () => { pincel = b.dataset.pincel; pintar(); };
+    b.onclick = () => { pincel = b.dataset.pincel; repintarMismoLugar(); };
   });
+  pintarCeldaPorClave = {};
   document.querySelectorAll('[data-turno]').forEach((b) => {
     const [empleado, fecha] = b.dataset.turno.split('|');
     const pintarCelda = async () => {
@@ -888,19 +993,27 @@ function enlazar() {
       if (!turnoPermitido(persona, fecha, turno)) return toast('Fuera de sus restricciones');
       if (await guardarTurno(empleado, fecha, turno, true)) {
         const t = turno.tipo === 'descanso' ? null : turno;
-        b.innerHTML = celdaInterior(t, []);
-        b.title = textoTurno(t);
-        const td = b.closest('td');
-        if (td) {
-          td.className = 'celda ' + claseCelda(t, []);
-          td.style.background = fondoCelda(persona, t, []);
-        }
+        document.querySelectorAll(`[data-turno="${empleado}|${fecha}"]`).forEach((el) => {
+          el.innerHTML = celdaInterior(t, []);
+          el.title = textoTurno(t);
+          el.className = el.className.replace(/turno-\w+/, claseCelda(t, []));
+          el.style.background = fondoCelda(persona, t, []);
+          const td = el.closest('td');
+          if (td) { td.className = 'celda ' + claseCelda(t, []); td.style.background = fondoCelda(persona, t, []); }
+        });
       }
     };
+    pintarCeldaPorClave[empleado + '|' + fecha] = pintarCelda;
     b.onpointerdown = (e) => { e.preventDefault(); pintando = true; pintarCelda(); };
     b.onpointerenter = () => { if (pintando && pincel !== 'rotar') pintarCelda(); };
   });
-  document.onpointerup = () => { if (pintando) { pintando = false; if (vista === 'horario') pintar(); } };
+  document.onpointermove = (e) => {
+    if (!pintando || pincel === 'rotar' || e.pointerType === 'mouse') return;
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const boton = el && el.closest ? el.closest('[data-turno]') : null;
+    if (boton && pintarCeldaPorClave[boton.dataset.turno]) pintarCeldaPorClave[boton.dataset.turno]();
+  };
+  document.onpointerup = () => { if (pintando) { pintando = false; if (vista === 'horario') repintarMismoLugar(); } };
   document.querySelectorAll('[data-libre]').forEach((b) => {
     b.onclick = () => {
       const [empleado, fecha] = b.dataset.libre.split('|');
@@ -1031,6 +1144,17 @@ function enlazar() {
         : '';
     };
     formPeticion.onchange = revisar;
+    formPeticion.querySelectorAll('[data-rapido]').forEach((b) => {
+      b.onclick = () => {
+        const hoy = new Date();
+        const delta = { hoy: 0, manana: 1, sabado: (6 - hoy.getDay() + 7) % 7, domingo: (0 - hoy.getDay() + 7) % 7 }[b.dataset.rapido];
+        const fecha = sumarDias(iso(hoy), delta);
+        formPeticion.querySelector('input[name="desde"]').value = fecha;
+        formPeticion.querySelector('input[name="hasta"]').value = fecha;
+        formPeticion.querySelectorAll('[data-rapido]').forEach((x) => x.classList.toggle('active', x === b));
+        revisar();
+      };
+    });
     formPeticion.onsubmit = async (e) => {
       e.preventDefault();
       const f = Object.fromEntries(new FormData(e.target));
