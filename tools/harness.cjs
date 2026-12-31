@@ -153,6 +153,10 @@ for (const prop of generarPropuestas({ semana: '2027-01-04', personas: [...equip
   }
   assert.ok(!prop.turnos['9']['2027-01-06'], prop.nombre + ' puso turno el miércoles Ninguno');
   assert.ok(!prop.turnos['9']['2027-01-10'], prop.nombre + ' puso turno el domingo Ninguno');
+  for (const x of prop.resumen.personas) {
+    if (x.jornada === 'parcial') assert.ok(x.horas >= 24, prop.nombre + ' ' + x.nombre + ' ' + x.horas);
+    else assert.equal(x.horas, 46, prop.nombre + ' ' + x.nombre + ' ' + x.horas);
+  }
 }
 
 const equipoCorto = [
@@ -163,6 +167,8 @@ const equipoCorto = [
 for (const prop of generarPropuestas({ semana: '2027-01-04', personas: equipoCorto, peticiones: [], eventos: [] })) {
   assert.equal(Object.keys(prop.turnos['2']).length, 0, prop.nombre + ' asignó a quien marcó Ninguno');
   assert.ok(prop.resumen.huecos.length || prop.resumen.avisos.length, prop.nombre + ' no reportó el faltante');
+  assert.ok(prop.resumen.avisos.some((a) => a.includes('Solo') && a.includes('no llega a 24 h sin violarlas')),
+    prop.nombre + ' no explicó la causa: ' + prop.resumen.avisos.join(' / '));
 }
 
 const erikaParcial = [
@@ -173,6 +179,58 @@ const erikaParcial = [
 for (const prop of generarPropuestas({ semana: '2027-01-04', personas: erikaParcial, peticiones: [], eventos: [] })) {
   for (const turno of Object.values(prop.turnos['1'])) {
     assert.notEqual(turno.inicio, '22:00', prop.nombre + ' puso noche a Erika contra su restricción');
+  }
+}
+
+const equipoCiertas = [
+  ...equipo.slice(0, 4),
+  { empleado: '5', nombre: 'José', jornada: 'parcial',
+    restricciones: restr(() => ({ turnos: ['todos'], modo: 'ciertas', desde: '16:00', hasta: '22:00' })) },
+  { empleado: '6', nombre: 'Carlos', jornada: 'parcial',
+    restricciones: restr((d) => d === 'domingo'
+      ? { turnos: ['ninguno'], modo: 'solo-turnos' }
+      : { turnos: ['todos'], modo: 'ciertas', desde: '10:00', hasta: '14:00' }) }
+];
+for (const prop of generarPropuestas({ semana: '2027-01-04', personas: equipoCiertas, peticiones: [], eventos: [] })) {
+  for (const x of prop.resumen.personas) {
+    if (x.jornada === 'parcial') assert.ok(x.horas >= 24, prop.nombre + ' ' + x.nombre + ' ' + x.horas);
+    else assert.equal(x.horas, 46, prop.nombre + ' ' + x.nombre + ' ' + x.horas);
+  }
+  for (const p of equipoCiertas.filter((x) => x.jornada === 'parcial')) {
+    for (const [fecha, turno] of Object.entries(prop.turnos[p.empleado])) {
+      assert.ok(validarRestriccion(p.restricciones, fecha, turno).ok,
+        prop.nombre + ' violó restricción de ' + p.nombre + ' ' + fecha);
+    }
+  }
+  assert.ok(!prop.turnos['6']['2027-01-10'], prop.nombre + ' puso turno a Carlos el domingo Ninguno');
+}
+
+const equipoImposible = [
+  ...equipo,
+  { empleado: '9', nombre: 'Corto', jornada: 'parcial',
+    restricciones: restr(() => ({ turnos: ['todos'], modo: 'ciertas', desde: '10:00', hasta: '12:00' })) }
+];
+for (const prop of generarPropuestas({ semana: '2027-01-04', personas: equipoImposible, peticiones: [], eventos: [] })) {
+  const cortoP = prop.resumen.personas.find((x) => x.nombre === 'Corto');
+  assert.equal(cortoP.horas, 12, prop.nombre + ' Corto ' + cortoP.horas);
+  assert.ok(prop.resumen.avisos.some((a) => a.includes('Corto') && a.includes('solo permiten 12 h')
+    && a.includes('no llega a 24 h sin violarlas')), prop.nombre + ' sin causa: ' + prop.resumen.avisos.join(' / '));
+  for (const x of prop.resumen.personas) {
+    if (x.jornada === 'parcial' && x.nombre !== 'Corto') {
+      assert.ok(x.horas >= 24, prop.nombre + ' ' + x.nombre + ' ' + x.horas);
+    }
+    if (x.jornada !== 'parcial') assert.equal(x.horas, 46, prop.nombre + ' ' + x.nombre + ' ' + x.horas);
+  }
+}
+
+const peticionesJose = [{ empleado: '5', desde: '2027-01-04', hasta: '2027-01-06' }];
+for (const prop of generarPropuestas({ semana: '2027-01-04', personas: equipo, peticiones: peticionesJose, eventos: [] })) {
+  for (const fecha of ['2027-01-04', '2027-01-05', '2027-01-06']) {
+    assert.ok(!prop.turnos['5'][fecha], prop.nombre + ' puso turno a José en día pedido ' + fecha);
+  }
+  for (const x of prop.resumen.personas) {
+    if (x.jornada === 'parcial') assert.ok(x.horas >= 24, prop.nombre + ' ' + x.nombre + ' ' + x.horas);
+    else assert.equal(x.horas, 46, prop.nombre + ' ' + x.nombre + ' ' + x.horas);
   }
 }
 
