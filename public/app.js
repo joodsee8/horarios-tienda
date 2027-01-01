@@ -28,6 +28,37 @@ let contextoSemana = {};
 let desvFecha = iso(new Date());
 let desvMes = desvFecha.slice(0, 7);
 let desvTipo = 'faltante';
+let modo = localStorage.getItem('ht_modo') || 'empleado';
+let tiendaDev = localStorage.getItem('ht_tienda_dev') || '';
+let tiendasDev = [];
+
+function enModoDev() { return !!(usuario && usuario.dev && modo === 'dev'); }
+function esAdminFront() { return !!(usuario && (usuario.rol === 'gerencia' || enModoDev())); }
+function tiendaActivaFront() { return enModoDev() && tiendaDev ? tiendaDev : (usuario ? usuario.tienda : ''); }
+function ajustarModo() {
+  if (!usuario || !usuario.dev) modo = 'empleado';
+  if (usuario && !tiendaDev) tiendaDev = usuario.tienda;
+  localStorage.setItem('ht_modo', modo);
+  if (tiendaDev) localStorage.setItem('ht_tienda_dev', tiendaDev);
+}
+function vistaInicial() { return esAdminFront() ? 'dashboard' : 'inicio'; }
+async function refrescarUsuario() {
+  usuario = (await api('/api/me')).usuario;
+  ajustarModo();
+  reglas = null;
+  propuestas = [];
+  metasSemanaCargada = '';
+}
+async function cambiarModo(nuevo) {
+  modo = nuevo === 'dev' ? 'dev' : 'empleado';
+  ajustarModo();
+  try {
+    await refrescarUsuario();
+    vista = vistaInicial();
+    await cargarBase();
+    pintar();
+  } catch (e) { toast(e.message); }
+}
 
 function enOperacionFront(persona) {
   if (!persona) return false;
@@ -72,7 +103,8 @@ function toast(msg) {
 async function api(path, opts) {
   const r = await fetch(API + path, {
     method: (opts && opts.method) || 'GET',
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}),
+      ...(usuario && usuario.dev ? { 'X-Modo': modo, ...(modo === 'dev' && tiendaDev ? { 'X-Tienda': tiendaDev } : {}) } : {}) },
     body: opts && opts.body ? JSON.stringify(opts.body) : undefined
   });
   const data = await r.json().catch(() => ({}));
@@ -86,8 +118,10 @@ async function iniciar() {
   try {
     const data = await api('/api/me');
     usuario = data.usuario;
+    ajustarModo();
     if (usuario.debeCambiarPassword) return pantallaCambio();
-    vista = usuario.rol === 'gerencia' ? 'dashboard' : 'inicio';
+    if (enModoDev()) await refrescarUsuario();
+    vista = vistaInicial();
     await cargarBase();
     pintar();
   } catch {
@@ -123,9 +157,10 @@ function pantallaLogin(modo) {
         const data = await api('/api/login', { method: 'POST', body: f });
         token = data.token;
         usuario = data.usuario;
+        ajustarModo();
         localStorage.setItem('ht_token', token);
         if (usuario.debeCambiarPassword) return pantallaCambio();
-        vista = usuario.rol === 'gerencia' ? 'dashboard' : 'inicio';
+        vista = vistaInicial();
         await cargarBase();
         pintar();
       }
@@ -149,7 +184,8 @@ function pantallaCambio() {
     try {
       await api('/api/change-password', { method: 'POST', body: { nueva: f.nueva } });
       usuario.debeCambiarPassword = false;
-      vista = usuario.rol === 'gerencia' ? 'dashboard' : 'inicio';
+      ajustarModo();
+      vista = vistaInicial();
       await cargarBase();
       pintar();
     } catch (err) { toast(err.message); }
@@ -160,7 +196,7 @@ async function cargarBase() {
   const [p, e] = await Promise.all([api('/api/requests'), api('/api/events')]);
   peticiones = p.peticiones.filter((x) => x.empleado === usuario.empleado || enOperacionFront(x));
   eventos = e.eventos;
-  if (usuario.rol === 'gerencia') usuarios = (await api('/api/users')).usuarios;
+  usuarios = esAdminFront() ? (await api('/api/users')).usuarios : [];
 }
 
 function festivos() {
@@ -186,20 +222,25 @@ function festivos() {
 function nav() {
   const pendientes = peticiones.filter((p) => p.estado === 'pendiente' && p.hasta >= iso(new Date())).length;
   const conCaja = usuario.cajaActivada !== false;
-  const items = (usuario.rol === 'gerencia'
-    ? [['dashboard', 'Inicio'], ['horario', 'Horario'], ['peticiones', 'Peticiones'], ['desviaciones', 'Caja'], ['equipo', 'Equipo'], ['mas', 'Más']]
+  const items = (esAdminFront()
+    ? [['dashboard', 'Inicio'], ['horario', 'Horario'], ['peticiones', 'Peticiones'], ['desviaciones', 'Caja'], ['equipo', 'Equipo'], enModoDev() ? ['dev', 'Dev'] : ['mas', 'Más']]
     : [['inicio', 'Inicio'], ['mi-horario', 'Horario'], ['peticiones', 'Pedir día'], ['desviaciones', 'Caja'], ...(usuario.jornada === 'parcial' ? [['restricciones', 'Restricciones']] : [['mas', 'Más']])])
     .filter(([id]) => conCaja || id !== 'desviaciones');
-  const boton = ([id, txt]) => `<button data-vista="${id}" class="${vista === id || (id === 'mi-horario' && vista === 'horario-completo') ? 'active' : ''}">${txt}${id === 'peticiones' && usuario.rol === 'gerencia' && pendientes ? `<span class="nav-badge">${pendientes}</span>` : ''}</button>`;
+  const boton = ([id, txt]) => `<button data-vista="${id}" class="${vista === id || (id === 'mi-horario' && vista === 'horario-completo') ? 'active' : ''}">${txt}${id === 'peticiones' && esAdminFront() && pendientes ? `<span class="nav-badge">${pendientes}</span>` : ''}</button>`;
+  const interruptor = usuario.dev ? `<div class="segmentado modo-cuenta" role="tablist">
+      <button data-modo-cuenta="empleado" class="${modo !== 'dev' ? 'active' : ''}">Empleado</button>
+      <button data-modo-cuenta="dev" class="${modo === 'dev' ? 'active' : ''}">Dev</button>
+    </div>` : '';
   return `<header class="top"><div class="wrap fila-top">
-    <div><h1>Horarios</h1><div class="muted">${esc(usuario.nombre)} · Tienda ${esc(usuario.tienda)}</div></div>
+    <div><h1>Horarios</h1><div class="muted">${esc(usuario.nombre)} · Tienda ${esc(tiendaActivaFront())}${enModoDev() ? ' · Dev' : ''}</div>${interruptor}</div>
     <nav class="nav-top">${items.map(boton).join('')}<button id="salir">Salir</button></nav>
   </div></header>
   <nav class="nav-bottom">${items.map(boton).join('')}</nav>`;
 }
 
 async function pintar() {
-  if (vista === 'desviaciones' && usuario.cajaActivada === false) vista = usuario.rol === 'gerencia' ? 'dashboard' : 'inicio';
+  if (vista === 'desviaciones' && usuario.cajaActivada === false) vista = vistaInicial();
+  if (vista === 'dev' && !enModoDev()) vista = vistaInicial();
   let contenido = '';
   if (vista === 'dashboard') contenido = vistaDashboard();
   else if (vista === 'horario' || vista === 'mi-horario') contenido = await vistaHorario();
@@ -210,6 +251,7 @@ async function pintar() {
   else if (vista === 'peticiones') contenido = vistaPeticiones();
   else if (vista === 'restricciones') contenido = await vistaRestricciones();
   else if (vista === 'desviaciones') contenido = await vistaDesviaciones();
+  else if (vista === 'dev') contenido = await vistaDev();
   else if (vista === 'mas') contenido = vistaMas();
   app(nav() + `<div class="wrap grid">${contenido}</div>`);
   if (scrollGuardado !== null) { window.scrollTo(0, scrollGuardado); scrollGuardado = null; }
@@ -221,6 +263,8 @@ async function pintar() {
   document.getElementById('salir').onclick = () => {
     token = '';
     usuario = null;
+    modo = 'empleado';
+    localStorage.setItem('ht_modo', modo);
     localStorage.removeItem('ht_token');
     pantallaLogin();
   };
@@ -247,7 +291,7 @@ async function vistaDesviaciones() {
   } catch (e) {
     return `<section class="card grid"><h2>Desviaciones</h2><p class="alert">${esc(e.message)}</p></section>`;
   }
-  const veTodo = usuario.rol === 'gerencia' || data.esEncargado;
+  const veTodo = esAdminFront() || data.esEncargado;
   const enTurno = data.personasEnTurno || [];
   const receptores = data.receptoresEnTurno || [];
   const encargadoTxt = data.encargado
@@ -264,9 +308,10 @@ async function vistaDesviaciones() {
     </div>
   </article>`).join('');
   const movimientos = (data.movimientos || []).map((m) => {
-    const signo = m.tipo === 'faltante' || (m.tipo === 'extra' && String(m.receptorEmpleado) === String(usuario.empleado)) ? '-' : '+';
+    const autoExtra = m.tipo === 'extra' && String(m.empleado) === String(m.receptorEmpleado);
+    const signo = m.tipo === 'faltante' || (m.tipo === 'extra' && !autoExtra && String(m.receptorEmpleado) === String(usuario.empleado)) ? '-' : autoExtra ? '' : '+';
     const detalle = m.tipo === 'extra'
-      ? `${esc(m.nombre)} dejó a ${esc(m.receptorNombre)}`
+      ? (autoExtra ? `${esc(m.nombre)} se dejó a sí mismo` : `${esc(m.nombre)} dejó a ${esc(m.receptorNombre)}`)
       : esc(m.nombre);
     const pendiente = m.estado === 'PENDIENTE_APROBACION';
     return `<article class="card grid desv-mov">
@@ -274,7 +319,7 @@ async function vistaDesviaciones() {
       <div>${detalle} · ${fmtFecha(m.fecha)}${m.noZeta ? ' · Zeta ' + esc(m.noZeta) : ''}</div>
       <div class="muted">Registró ${esc(m.registradoPorNombre || m.nombre)}${pendiente ? ' · abono por aprobar' : ''}${m.estado === 'NO REAL' ? ' · rechazado' : ''}</div>
       <div class="row">
-        ${usuario.rol === 'gerencia' && pendiente ? `<button class="primary" data-desv-estado="${m.id}|APROBADO">Aprobar abono</button><button class="danger" data-desv-estado="${m.id}|NO REAL">Rechazar</button>` : ''}
+        ${esAdminFront() && pendiente ? `<button class="primary" data-desv-estado="${m.id}|APROBADO">Aprobar abono</button><button class="danger" data-desv-estado="${m.id}|NO REAL">Rechazar</button>` : ''}
         <button data-desv-editar="${m.id}|${m.monto}|${esc(m.noZeta)}">Editar</button>
         <button class="danger" data-desv-borrar="${m.id}">Borrar</button>
       </div>
@@ -288,7 +333,7 @@ async function vistaDesviaciones() {
         <label>Mes<input type="month" id="desvMes" value="${desvMes}"></label>
         <label>Fecha del corte<input type="date" id="desvFecha" value="${desvFecha}"></label>
       </div>
-      ${usuario.rol === 'gerencia' ? `<form id="formEncargado" class="grid">
+      ${esAdminFront() ? `<form id="formEncargado" class="grid">
         <label>Encargado de conciliación del mes
           <select name="empleado">
             <option value="">Sin encargado</option>
@@ -338,7 +383,7 @@ async function vistaDesviaciones() {
 
 function vistaMas() {
   return `<section class="grid">
-    ${usuario.rol === 'gerencia' && usuario.cajaActivada !== false ? `<details class="card grid"><summary>Caja</summary>
+    ${esAdminFront() && usuario.cajaActivada !== false ? `<details class="card grid"><summary>Caja</summary>
       <button id="desactivarCaja" class="danger">Desactivar Caja en esta tienda</button>
       <form id="formCajaOtraTienda" class="grid">
         <label>Otra tienda<input name="tienda" required inputmode="numeric"></label>
@@ -346,9 +391,44 @@ function vistaMas() {
         <label>Caja<select name="cajaActivada"><option value="si">Activada</option><option value="no">Sin Caja</option></select></label>
         <button class="primary">Guardar</button>
       </form></details>` : ''}
-    ${usuario.rol === 'gerencia' ? vistaEventos() : `<div class="card grid"><h2>${esc(usuario.nombre)}</h2>
+    ${esAdminFront() ? vistaEventos() : `<div class="card grid"><h2>${esc(usuario.nombre)}</h2>
       <div class="muted">Tienda ${esc(usuario.tienda)} · Empleado ${esc(usuario.empleado)}</div>
       ${usuario.jornada === 'parcial' ? '<button data-ir="restricciones" class="primary">Mis restricciones</button>' : ''}</div>`}
+    ${!usuario.dev ? `<form id="formActivarDev" class="card grid">
+      <h2>Dev</h2>
+      <label>Código de setup<input name="setupCode" required autocomplete="off"></label>
+      <button class="primary">Activar Dev</button>
+    </form>` : ''}
+    <button id="salirMas" class="danger grande">Salir de mi cuenta</button>
+  </section>`;
+}
+
+async function vistaDev() {
+  try {
+    tiendasDev = (await api('/api/dev/tiendas')).tiendas;
+  } catch (e) {
+    return `<section class="card grid"><h2>Dev</h2><p class="alert">${esc(e.message)}</p></section>`;
+  }
+  const activa = tiendaActivaFront();
+  return `<section class="grid">
+    <div class="card grid">
+      <div class="row spread"><h2>Dev</h2><span class="badge">Tienda ${esc(activa)}</span></div>
+      <div class="fila-deslizable">
+        <button data-ir="equipo">Equipo</button>
+        <button data-ir="horario">Horario</button>
+        ${usuario.cajaActivada !== false ? '<button data-ir="desviaciones">Caja</button>' : ''}
+        <button data-ir="eventos">Fechas</button>
+      </div>
+    </div>
+    <div class="grid grid2">${tiendasDev.map((t) => `<article class="card grid">
+      <div class="row spread"><strong>Tienda ${esc(t.tienda)}</strong>
+      <span class="badge ${String(t.tienda) === String(activa) ? 'ok' : ''}">${String(t.tienda) === String(activa) ? 'Activa' : t.cuentas + ' cuentas'}</span></div>
+      <div class="muted">${esc((t.gerencias || []).join(', ') || 'Sin gerencia')} · Caja ${t.cajaActivada ? 'activada' : 'desactivada'}</div>
+      <div class="acciones-dobles">
+        <button data-tienda-dev="${esc(t.tienda)}" class="${String(t.tienda) === String(activa) ? '' : 'primary'}">${String(t.tienda) === String(activa) ? 'En esta tienda' : 'Entrar'}</button>
+        <button data-caja-tienda="${esc(t.tienda)}|${t.cajaActivada ? '0' : '1'}" class="${t.cajaActivada ? 'danger' : 'primary'}">${t.cajaActivada ? 'Desactivar Caja' : 'Activar Caja'}</button>
+      </div>
+    </article>`).join('') || '<div class="card muted">Sin tiendas</div>'}</div>
     <button id="salirMas" class="danger grande">Salir de mi cuenta</button>
   </section>`;
 }
@@ -360,8 +440,8 @@ function tarjetaPeticion(p, acciones) {
     <div class="row spread"><strong>${esc(p.nombre)}</strong><span class="badge ${p.estado === 'aprobada' ? 'ok' : 'warn'}">${p.estado}</span></div>
     <div>${p.tipo === 'vacaciones' ? 'Vacaciones' : 'Día libre'} · ${fmtFecha(p.desde)}${p.hasta !== p.desde ? ' al ' + fmtFecha(p.hasta) : ''} ${pronto ? '<span class="badge bad">esta semana</span>' : ''}</div>
     ${p.nota ? `<div class="muted">${esc(p.nota)}</div>` : ''}
-    ${acciones && usuario.rol === 'gerencia' ? `<div class="acciones-dobles"><button class="primary grande" data-aprobar="${p.id}">Aprobar</button><button class="danger grande" data-rechazar="${p.id}">Rechazar</button></div>` : ''}
-    ${acciones && usuario.rol !== 'gerencia' && p.empleado === usuario.empleado ? `<div class="row"><button class="danger" data-cancelar="${p.id}">Cancelar petición</button></div>` : ''}
+    ${acciones && esAdminFront() ? `<div class="acciones-dobles"><button class="primary grande" data-aprobar="${p.id}">Aprobar</button><button class="danger grande" data-rechazar="${p.id}">Rechazar</button></div>` : ''}
+    ${acciones && !enModoDev() && usuario.rol !== 'gerencia' && p.empleado === usuario.empleado ? `<div class="row"><button class="danger" data-cancelar="${p.id}">Cancelar petición</button></div>` : ''}
   </article>`;
 }
 
@@ -932,7 +1012,7 @@ async function vistaHorario() {
     metasSemanaCargada = semana;
   }
   const dias = DIAS.map((_, i) => sumarDias(semana, i));
-  const gerencia = usuario.rol === 'gerencia';
+  const gerencia = esAdminFront();
   if (gerencia && !reglas) {
     try { reglas = (await api('/api/week/reglas')).reglas; } catch { reglas = null; }
   }
@@ -1287,13 +1367,14 @@ function vistaEquipo() {
         <label>Rol<select name="rol"><option value="empleado">Empleado</option><option value="gerencia">Gerencia</option></select></label>
         <label>Jornada<select name="jornada"><option value="completo">Completo</option><option value="parcial">Parcial</option></select></label>
         <label>Cumpleaños<input name="cumpleanos" type="date"></label>
+        <label>Dev<select name="dev"><option value="no">No</option><option value="si">Sí</option></select></label>
         <label>Color<input name="color" type="color" value="#8fce7a"></label>
       </div>
       <button class="primary grande">Crear cuenta</button>
       <div id="temporal"></div>
     </form>
     <div class="grid grid2">${usuarios.map((u) => `<article class="card grid">
-      <div class="row spread" style="background:${colorPersona(u)};margin:-16px -16px 0;padding:12px 16px;border-radius:14px 14px 0 0"><strong>${esc(u.nombre)}</strong><span class="badge">${u.rol === 'gerencia' ? 'Gerencia' : u.jornada === 'parcial' ? 'Parcial' : 'Completo'}</span></div>
+      <div class="row spread" style="background:${colorPersona(u)};margin:-16px -16px 0;padding:12px 16px;border-radius:14px 14px 0 0"><strong>${esc(u.nombre)}</strong><span class="badge">${u.rol === 'gerencia' ? 'Gerencia' : u.jornada === 'parcial' ? 'Parcial' : 'Completo'}${u.dev ? ' · Dev' : ''}</span></div>
       <div class="muted">Empleado ${esc(u.empleado)}${u.activo ? '' : ' · desactivada'}${cumplePartes(u)[0] ? ' · Cumpleaños ' + cumplePartes(u)[0] + ' ' + cumplePartes(u)[1] : ''}</div>
       ${u.rol !== 'gerencia' && !enOperacionFront(u) ? '<span class="badge warn">Fuera de la operación</span>' : ''}
       <details><summary>Color y cumpleaños</summary>
@@ -1308,6 +1389,7 @@ function vistaEquipo() {
         <button data-reset="${u.id}">Nueva contraseña temporal</button>
         <button data-activo="${u.id}|${u.activo ? '0' : '1'}">${u.activo ? 'Desactivar' : 'Activar'}</button>
         ${u.rol === 'gerencia' ? '' : `<button data-operacion="${u.id}|${enOperacionFront(u) ? '0' : '1'}">${enOperacionFront(u) ? 'Sacar de la operación' : 'Meter a la operación'}</button>`}
+        ${String(u.id) === String(usuario.id) && u.dev ? '' : `<button data-dev="${u.id}|${u.dev ? '0' : '1'}">${u.dev ? 'Quitar Dev' : 'Dar Dev'}</button>`}
       </div>
       <div id="temp-${u.id}"></div>
     </article>`).join('')}</div>
@@ -1378,12 +1460,17 @@ async function vistaInicio() {
     </div>
     <h2>Mis peticiones</h2>
     ${mias.length ? `<div class="grid grid2">${mias.map((p) => tarjetaPeticion(p, true)).join('')}</div>` : '<div class="card muted">Sin peticiones</div>'}
+    ${!usuario.dev ? `<details class="card grid"><summary>Dev</summary>
+      <form id="formActivarDev" class="grid">
+        <label>Código de setup<input name="setupCode" required autocomplete="off"></label>
+        <button class="primary">Activar Dev</button>
+      </form></details>` : ''}
   </section>`;
 }
 
 function vistaPeticiones() {
   const hoy = iso(new Date());
-  if (usuario.rol === 'gerencia') {
+  if (esAdminFront()) {
     const pendientes = peticiones.filter((p) => p.estado === 'pendiente' && p.hasta >= hoy);
     const proximas = peticiones.filter((p) => p.estado !== 'pendiente' && p.hasta >= hoy);
     return `<section class="grid">
@@ -1458,6 +1545,55 @@ async function vistaRestricciones() {
 }
 
 function enlazar() {
+  document.querySelectorAll('[data-modo-cuenta]').forEach((b) => {
+    b.onclick = () => cambiarModo(b.dataset.modoCuenta);
+  });
+  const formActivarDev = document.getElementById('formActivarDev');
+  if (formActivarDev) formActivarDev.onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    try {
+      await api('/api/dev/activar', { method: 'POST', body: f });
+      usuario.dev = true;
+      toast('Dev activado');
+      await cambiarModo('dev');
+    } catch (err) { toast(err.message); }
+  };
+  document.querySelectorAll('[data-tienda-dev]').forEach((b) => {
+    b.onclick = async () => {
+      tiendaDev = b.dataset.tiendaDev;
+      localStorage.setItem('ht_tienda_dev', tiendaDev);
+      try {
+        await refrescarUsuario();
+        vista = 'dev';
+        await cargarBase();
+        pintar();
+      } catch (err) { toast(err.message); }
+    };
+  });
+  document.querySelectorAll('[data-caja-tienda]').forEach((b) => {
+    b.onclick = async () => {
+      const [tienda, activa] = b.dataset.cajaTienda.split('|');
+      try {
+        await api('/api/tienda/caja', { method: 'PUT', body: { tienda, cajaActivada: activa === '1' } });
+        await refrescarUsuario();
+        await cargarBase();
+        toast('Guardado');
+        pintar();
+      } catch (err) { toast(err.message); }
+    };
+  });
+  document.querySelectorAll('[data-dev]').forEach((b) => {
+    b.onclick = async () => {
+      const [id, dev] = b.dataset.dev.split('|');
+      try {
+        await api('/api/users/' + id, { method: 'PATCH', body: { dev: dev === '1' } });
+        await cargarBase();
+        toast(dev === '1' ? 'Dev activado' : 'Dev quitado');
+        pintar();
+      } catch (err) { toast(err.message); }
+    };
+  });
 
   const desvMesInput = document.getElementById('desvMes');
   if (desvMesInput) desvMesInput.onchange = () => { desvMes = desvMesInput.value; desvFecha = desvMes + '-01'; pintar(); };
@@ -1705,7 +1841,8 @@ function enlazar() {
   if (formUsuario) formUsuario.onsubmit = async (e) => {
     e.preventDefault();
     try {
-      const data = await api('/api/users', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) });
+      const f = Object.fromEntries(new FormData(e.target));
+      const data = await api('/api/users', { method: 'POST', body: { ...f, dev: f.dev === 'si' } });
       await cargarBase();
       await pintar();
       const el = document.getElementById('temporal');

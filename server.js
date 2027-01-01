@@ -13,6 +13,7 @@ const {
   TIPOS_DESVIACION, cajaActivada, mesDe, esEncargadoDelMes, puedeRegistrarA,
   puedeVerDesviacionesDe, personasEnTurno, resumenDesviaciones
 } = require('./lib/desviaciones');
+const { tieneMarcaDev, modoDevActivo, esAdmin } = require('./lib/permisos');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -100,7 +101,7 @@ function usuarioPublico(u) {
     id: String(u._id), tienda: u.tienda, empleado: u.empleado, nombre: u.nombre,
     rol: u.rol, jornada: u.jornada, activo: u.activo !== false,
     color: u.color || '', cumpleanos: u.cumpleanos || '',
-    enOperacion: enOperacion(u), cajaActivada: u.cajaActivada !== false,
+    enOperacion: enOperacion(u), dev: tieneMarcaDev(u), cajaActivada: u.cajaActivada !== false,
     debeCambiarPassword: !!u.debeCambiarPassword
   };
 }
@@ -116,7 +117,13 @@ async function auth(req, res, next) {
   if (!payload) return res.status(401).json({ error: 'Sesión no válida' });
   const user = await db.collection('users').findOne({ _id: new ObjectId(payload.sub), activo: { $ne: false } });
   if (!user) return res.status(401).json({ error: 'Sesión no válida' });
-  user.cajaActivada = cajaActivada(await db.collection('settings').findOne({ tienda: user.tienda }));
+  req.modoDev = modoDevActivo(user, req.headers['x-modo']);
+  req.tiendaActiva = req.modoDev && texto(req.headers['x-tienda'], 20)
+    ? texto(req.headers['x-tienda'], 20) : user.tienda;
+  req.esAdmin = esAdmin(user, req.modoDev ? 'dev' : 'empleado');
+  user.modoDev = req.modoDev;
+  user.esAdmin = req.esAdmin;
+  user.cajaActivada = cajaActivada(await db.collection('settings').findOne({ tienda: req.tiendaActiva }));
   req.user = user;
   if (user.debeCambiarPassword && req.path !== '/api/change-password' && req.path !== '/api/me') {
     return res.status(403).json({ error: 'Cambia tu contraseña temporal', debeCambiarPassword: true });
@@ -124,8 +131,17 @@ async function auth(req, res, next) {
   return next();
 }
 
+function tiendaDe(req) {
+  return req.tiendaActiva || req.user.tienda;
+}
+
 function soloGerencia(req, res, next) {
-  if (req.user.rol !== 'gerencia') return res.status(403).json({ error: 'Solo gerencia' });
+  if (!req.esAdmin) return res.status(403).json({ error: 'Solo gerencia o Dev' });
+  return next();
+}
+
+function soloDev(req, res, next) {
+  if (!req.modoDev) return res.status(403).json({ error: 'Solo Dev' });
   return next();
 }
 
@@ -200,7 +216,36 @@ app.post('/api/login', requiereDb, async (req, res) => {
   return res.json({ token: firmar({ sub: String(user._id) }), usuario: usuarioPublico(user) });
 });
 
-app.get('/api/me', auth, (req, res) => res.json({ usuario: usuarioPublico(req.user) }));
+app.get('/api/me', auth, (req, res) => res.json({
+  usuario: { ...usuarioPublico(req.user), modoDev: req.modoDev, tiendaActiva: tiendaDe(req), esAdmin: req.esAdmin }
+}));
+
+app.post('/api/dev/activar', auth, async (req, res) => {
+  if (!SETUP_CODE || req.body.setupCode !== SETUP_CODE) {
+    return res.status(403).json({ error: 'Código de setup no válido' });
+  }
+  await db.collection('users').updateOne({ _id: req.user._id }, { $set: { dev: true } });
+  return res.json({ ok: true, dev: true });
+});
+
+app.get('/api/dev/tiendas', auth, soloDev, async (req, res) => {
+  const [users, ajustes] = await Promise.all([
+    db.collection('users').find({}).sort({ tienda: 1, nombre: 1 }).toArray(),
+    db.collection('settings').find({}).toArray()
+  ]);
+  const porTienda = new Map();
+  for (const u of users) {
+    if (!porTienda.has(u.tienda)) porTienda.set(u.tienda, { tienda: u.tienda, cuentas: 0, gerencias: [], cajaActivada: true });
+    const t = porTienda.get(u.tienda);
+    t.cuentas += 1;
+    if (u.rol === 'gerencia') t.gerencias.push(u.nombre);
+  }
+  for (const a of ajustes) {
+    if (!porTienda.has(a.tienda)) porTienda.set(a.tienda, { tienda: a.tienda, cuentas: 0, gerencias: [], cajaActivada: true });
+    porTienda.get(a.tienda).cajaActivada = cajaActivada(a);
+  }
+  return res.json({ tiendas: [...porTienda.values()].sort((a, b) => String(a.tienda).localeCompare(String(b.tienda))) });
+});
 
 app.post('/api/change-password', auth, async (req, res) => {
   const nueva = String(req.body.nueva || '');
@@ -216,9 +261,9 @@ app.post('/api/change-password', auth, async (req, res) => {
 });
 
 app.put('/api/tienda/caja', auth, soloGerencia, async (req, res) => {
-  const tienda = texto(req.body.tienda, 20) || req.user.tienda;
+  const tienda = texto(req.body.tienda, 20) || tiendaDe(req);
   const propia = tienda === req.user.tienda;
-  if ((!propia || req.user.cajaActivada === false) && (!SETUP_CODE || req.body.setupCode !== SETUP_CODE)) {
+  if (!req.modoDev && (!propia || req.user.cajaActivada === false) && (!SETUP_CODE || req.body.setupCode !== SETUP_CODE)) {
     return res.status(403).json({ error: 'Código de setup no válido' });
   }
   const conCaja = req.body.cajaActivada !== false && req.body.cajaActivada !== 'false';
@@ -229,8 +274,8 @@ app.put('/api/tienda/caja', auth, soloGerencia, async (req, res) => {
 });
 
 app.get('/api/users', auth, soloGerencia, async (req, res) => {
-  const users = await db.collection('users').find({ tienda: req.user.tienda }).sort({ nombre: 1 }).toArray();
-  const restricciones = await db.collection('restrictions').find({ tienda: req.user.tienda }).toArray();
+  const users = await db.collection('users').find({ tienda: tiendaDe(req) }).sort({ nombre: 1 }).toArray();
+  const restricciones = await db.collection('restrictions').find({ tienda: tiendaDe(req) }).toArray();
   const porEmpleado = Object.fromEntries(restricciones.map((r) => [r.empleado, r]));
   res.json({
     usuarios: users.map((u) => ({
@@ -250,16 +295,13 @@ app.post('/api/users', auth, soloGerencia, async (req, res) => {
   if (!empleado || !nombre) return res.status(400).json({ error: 'Faltan número de empleado o nombre' });
   const temporal = passwordTemporal();
   const doc = {
-    tienda: req.user.tienda, empleado, nombre, rol, jornada, activo: true,
+    tienda: tiendaDe(req), empleado, nombre, rol, jornada, activo: true, dev: req.body.dev === true,
     color: colorValido(req.body.color), cumpleanos: cumpleanosValido(req.body.cumpleanos),
     passwordHash: hashPassword(temporal), debeCambiarPassword: true, creado: new Date()
   };
   try {
     const r = await db.collection('users').insertOne(doc);
-    await db.collection('settings').updateOne(
-      { tienda }, { $set: { tienda, cajaActivada: conCaja } }, { upsert: true }
-    );
-    return res.status(201).json({ usuario: usuarioPublico({ ...doc, _id: r.insertedId, cajaActivada: conCaja }), passwordTemporal: temporal });
+    return res.status(201).json({ usuario: usuarioPublico({ ...doc, _id: r.insertedId, cajaActivada: req.user.cajaActivada }), passwordTemporal: temporal });
   } catch {
     return res.status(409).json({ error: 'Ese número de empleado ya existe en la tienda' });
   }
@@ -274,8 +316,15 @@ app.patch('/api/users/:id', auth, soloGerencia, async (req, res) => {
   if (req.body.color !== undefined) cambios.color = colorValido(req.body.color);
   if (req.body.cumpleanos !== undefined) cambios.cumpleanos = cumpleanosValido(req.body.cumpleanos);
   if (req.body.enOperacion !== undefined) cambios.enOperacion = !!req.body.enOperacion;
+  if (req.body.dev !== undefined) {
+    if (!req.modoDev && req.user.rol !== 'gerencia') return res.status(403).json({ error: 'Solo gerencia o Dev' });
+    if (String(req.user._id) === String(req.params.id) && !req.body.dev) {
+      return res.status(400).json({ error: 'No puedes quitarte Dev' });
+    }
+    cambios.dev = !!req.body.dev;
+  }
   const r = await db.collection('users').updateOne(
-    { _id: new ObjectId(req.params.id), tienda: req.user.tienda }, { $set: cambios }
+    { _id: new ObjectId(req.params.id), tienda: tiendaDe(req) }, { $set: cambios }
   );
   if (!r.matchedCount) return res.status(404).json({ error: 'Cuenta no encontrada' });
   return res.json({ ok: true });
@@ -284,7 +333,7 @@ app.patch('/api/users/:id', auth, soloGerencia, async (req, res) => {
 app.post('/api/users/:id/reset-password', auth, soloGerencia, async (req, res) => {
   const temporal = passwordTemporal();
   const r = await db.collection('users').updateOne(
-    { _id: new ObjectId(req.params.id), tienda: req.user.tienda },
+    { _id: new ObjectId(req.params.id), tienda: tiendaDe(req) },
     { $set: { passwordHash: hashPassword(temporal), debeCambiarPassword: true } }
   );
   if (!r.matchedCount) return res.status(404).json({ error: 'Cuenta no encontrada' });
@@ -292,7 +341,7 @@ app.post('/api/users/:id/reset-password', auth, soloGerencia, async (req, res) =
 });
 
 app.get('/api/events', auth, async (req, res) => {
-  const eventos = await db.collection('events').find({ tienda: req.user.tienda }).sort({ fecha: 1 }).toArray();
+  const eventos = await db.collection('events').find({ tienda: tiendaDe(req) }).sort({ fecha: 1 }).toArray();
   res.json({ eventos: eventos.map((e) => ({ id: String(e._id), fecha: e.fecha, titulo: e.titulo, nota: e.nota || '' })) });
 });
 
@@ -300,22 +349,22 @@ app.post('/api/events', auth, soloGerencia, async (req, res) => {
   if (!fechaValida(req.body.fecha) || !texto(req.body.titulo, 100)) {
     return res.status(400).json({ error: 'Falta fecha o título' });
   }
-  const doc = { tienda: req.user.tienda, fecha: req.body.fecha, titulo: texto(req.body.titulo, 100), nota: texto(req.body.nota, 200) };
+  const doc = { tienda: tiendaDe(req), fecha: req.body.fecha, titulo: texto(req.body.titulo, 100), nota: texto(req.body.nota, 200) };
   const r = await db.collection('events').insertOne(doc);
   return res.status(201).json({ evento: { id: String(r.insertedId), ...doc } });
 });
 
 app.delete('/api/events/:id', auth, soloGerencia, async (req, res) => {
-  await db.collection('events').deleteOne({ _id: new ObjectId(req.params.id), tienda: req.user.tienda });
+  await db.collection('events').deleteOne({ _id: new ObjectId(req.params.id), tienda: tiendaDe(req) });
   res.json({ ok: true });
 });
 
 app.get('/api/requests', auth, async (req, res) => {
-  const todas = await db.collection('requests').find({ tienda: req.user.tienda }).sort({ desde: 1 }).toArray();
-  const cuentas = await db.collection('users').find({ tienda: req.user.tienda }).toArray();
+  const todas = await db.collection('requests').find({ tienda: tiendaDe(req) }).sort({ desde: 1 }).toArray();
+  const cuentas = await db.collection('users').find({ tienda: tiendaDe(req) }).toArray();
   const fuera = new Set(cuentas.filter((u) => !enOperacion(u)).map((u) => u.empleado));
   const operacion = todas.filter((p) => !fuera.has(p.empleado) && enOperacion({ nombre: p.nombre }));
-  const visibles = req.user.rol === 'gerencia'
+  const visibles = req.esAdmin
     ? operacion
     : operacion.filter((p) => p.empleado === req.user.empleado || p.hasta >= new Date().toISOString().slice(0, 10));
   res.json({
@@ -328,6 +377,7 @@ app.get('/api/requests', auth, async (req, res) => {
 });
 
 app.post('/api/requests', auth, async (req, res) => {
+  if (tiendaDe(req) !== req.user.tienda) return res.status(403).json({ error: 'Cambia a modo Empleado' });
   if (!enOperacion(req.user)) return res.status(403).json({ error: 'Gerencia no cuenta en el horario' });
   const desde = req.body.desde;
   const hasta = req.body.hasta || desde;
@@ -342,7 +392,7 @@ app.post('/api/requests', auth, async (req, res) => {
 });
 
 app.post('/api/requests/:id/decide', auth, soloGerencia, async (req, res) => {
-  const filtro = { _id: new ObjectId(req.params.id), tienda: req.user.tienda };
+  const filtro = { _id: new ObjectId(req.params.id), tienda: tiendaDe(req) };
   if (req.body.decision === 'rechazar') {
     await db.collection('requests').deleteOne(filtro);
     return res.json({ ok: true, borrada: true });
@@ -401,16 +451,16 @@ async function datosSemana(tienda, semana) {
 app.get('/api/week', auth, async (req, res) => {
   const semana = req.query.semana;
   if (!fechaValida(semana)) return res.status(400).json({ error: 'Semana no válida' });
-  const { users, shifts, week, restrictions, requests } = await datosSemana(req.user.tienda, semana);
+  const { users, shifts, week, restrictions, requests } = await datosSemana(tiendaDe(req), semana);
   const publicado = !!(week && week.publicado);
   const completo = req.query.completo === '1';
   const porRestriccion = Object.fromEntries(restrictions.map((r) => [r.empleado, { dias: r.dias, desde: r.desde || '' }]));
   const personas = users
     .filter(enOperacion)
-    .filter((u) => req.user.rol === 'gerencia' || completo || u.empleado === req.user.empleado)
+    .filter((u) => req.esAdmin || completo || u.empleado === req.user.empleado)
     .map((u) => {
       const propios = shifts.filter((s) => s.empleado === u.empleado);
-      const veRestricciones = req.user.rol === 'gerencia' || u.empleado === req.user.empleado;
+      const veRestricciones = req.esAdmin || (tiendaDe(req) === req.user.tienda && u.empleado === req.user.empleado);
       return {
         ...usuarioPublico(u),
         turnos: Object.fromEntries(propios.map((s) => [s.fecha, { tipo: s.tipo, inicio: s.inicio, fin: s.fin }])),
@@ -418,7 +468,7 @@ app.get('/api/week', auth, async (req, res) => {
         restricciones: veRestricciones && u.jornada === 'parcial' ? (porRestriccion[u.empleado] || null) : undefined
       };
     });
-  if (req.user.rol !== 'gerencia' && !publicado) {
+  if (!req.esAdmin && !publicado) {
     if (completo) return res.json({ semana, publicado, personas: [], peticiones: [] });
     return res.json({ semana, publicado, personas: personas.map((p) => ({ ...p, turnos: {}, resumen: resumenSemana(p.jornada, []) })), peticiones: [] });
   }
@@ -430,8 +480,8 @@ app.get('/api/week', auth, async (req, res) => {
     .filter((p) => p.desde <= fin && p.hasta >= semana)
     .map((p) => { const dueno = users.find((u) => u.empleado === p.empleado); return { id: String(p._id), empleado: p.empleado, nombre: p.nombre, rol: dueno ? dueno.rol : 'empleado', tipo: p.tipo, desde: p.desde, hasta: p.hasta, estado: p.estado }; });
   return res.json({ semana, publicado, personas, peticiones,
-    contexto: req.user.rol === 'gerencia' ? await contextoBorde(req.user.tienda, semana) : {},
-    metasParciales: req.user.rol === 'gerencia' ? normalizarMetasParciales((week && week.metasParciales) || {}, users) : {} });
+    contexto: req.esAdmin ? await contextoBorde(tiendaDe(req), semana) : {},
+    metasParciales: req.esAdmin ? normalizarMetasParciales((week && week.metasParciales) || {}, users) : {} });
 });
 
 function fechaEnSemana(semana, fecha) {
@@ -473,11 +523,11 @@ app.post('/api/week/shift', auth, soloGerencia, async (req, res) => {
   if (!fechaValida(semana) || !fechaValida(fecha) || !fechaEnSemana(semana, fecha) || !turnoValido(turno)) {
     return res.status(400).json({ error: 'Turno no válido' });
   }
-  const user = await db.collection('users').findOne({ tienda: req.user.tienda, empleado: texto(empleado, 30) });
+  const user = await db.collection('users').findOne({ tienda: tiendaDe(req), empleado: texto(empleado, 30) });
   if (!user) return res.status(404).json({ error: 'Empleado no encontrado' });
   if (!enOperacion(user)) return res.status(422).json({ error: user.rol === 'gerencia' ? 'Gerencia no cuenta en el horario' : user.nombre + ' no forma parte de la operación' });
   if (user.jornada === 'parcial') {
-    const r = await db.collection('restrictions').findOne({ tienda: req.user.tienda, empleado: user.empleado });
+    const r = await db.collection('restrictions').findOne({ tienda: tiendaDe(req), empleado: user.empleado });
     if (r) {
       const v = validarRestriccion({ dias: r.dias, desde: r.desde || '' }, fecha, turno);
       if (!v.ok) return res.status(422).json({ error: v.error });
@@ -485,7 +535,7 @@ app.post('/api/week/shift', auth, soloGerencia, async (req, res) => {
   }
   if (turno.tipo !== 'descanso') {
     const cercanos = await db.collection('shifts').find({
-      tienda: req.user.tienda, empleado: user.empleado,
+      tienda: tiendaDe(req), empleado: user.empleado,
       fecha: { $gte: sumarDiasFecha(fecha, -2), $lte: sumarDiasFecha(fecha, 2) }
     }).toArray();
     const existentes = cercanos
@@ -494,7 +544,7 @@ app.post('/api/week/shift', auth, soloGerencia, async (req, res) => {
     const dura = validarCandidatoReglasDuras(existentes, fecha, turno);
     if (!dura.ok) return res.status(422).json({ error: dura.error });
   }
-  const filtro = { tienda: req.user.tienda, semana, empleado: user.empleado, fecha };
+  const filtro = { tienda: tiendaDe(req), semana, empleado: user.empleado, fecha };
   if (turno.tipo === 'descanso') {
     await db.collection('shifts').deleteOne(filtro);
   } else {
@@ -508,8 +558,8 @@ app.post('/api/week/shift', auth, soloGerencia, async (req, res) => {
 app.post('/api/week/publish', auth, soloGerencia, async (req, res) => {
   if (!fechaValida(req.body.semana)) return res.status(400).json({ error: 'Semana no válida' });
   await db.collection('weeks').updateOne(
-    { tienda: req.user.tienda, semana: req.body.semana },
-    { $set: { tienda: req.user.tienda, semana: req.body.semana, publicado: !!req.body.publicado } },
+    { tienda: tiendaDe(req), semana: req.body.semana },
+    { $set: { tienda: tiendaDe(req), semana: req.body.semana, publicado: !!req.body.publicado } },
     { upsert: true }
   );
   return res.json({ ok: true, publicado: !!req.body.publicado });
@@ -518,18 +568,18 @@ app.post('/api/week/publish', auth, soloGerencia, async (req, res) => {
 app.post('/api/week/copy', auth, soloGerencia, async (req, res) => {
   const { desde, hasta } = req.body;
   if (!fechaValida(desde) || !fechaValida(hasta)) return res.status(400).json({ error: 'Semanas no válidas' });
-  const origen = await db.collection('shifts').find({ tienda: req.user.tienda, semana: desde }).toArray();
-  const users = await db.collection('users').find({ tienda: req.user.tienda }).toArray();
+  const origen = await db.collection('shifts').find({ tienda: tiendaDe(req), semana: desde }).toArray();
+  const users = await db.collection('users').find({ tienda: tiendaDe(req) }).toArray();
   const porEmpleado = Object.fromEntries(users.map((u) => [u.empleado, u]));
-  const restrictions = await db.collection('restrictions').find({ tienda: req.user.tienda }).toArray();
+  const restrictions = await db.collection('restrictions').find({ tienda: tiendaDe(req) }).toArray();
   const porRestriccion = Object.fromEntries(restrictions.map((r) => [r.empleado, { dias: r.dias, desde: r.desde || '' }]));
-  const requests = await db.collection('requests').find({ tienda: req.user.tienda }).toArray();
+  const requests = await db.collection('requests').find({ tienda: tiendaDe(req) }).toArray();
   const delta = Math.round((Date.parse(hasta + 'T12:00:00Z') - Date.parse(desde + 'T12:00:00Z')) / 86400000);
   const omitidos = [];
   origen.sort((a, b) => a.fecha.localeCompare(b.fecha) || String(a.empleado).localeCompare(String(b.empleado)));
-  const acumulados = await contextoBorde(req.user.tienda, hasta);
+  const acumulados = await contextoBorde(tiendaDe(req), hasta);
   const fueraCopia = users.filter((u) => !enOperacion(u)).map((u) => u.empleado);
-  await db.collection('shifts').deleteMany({ tienda: req.user.tienda, semana: hasta, empleado: { $nin: fueraCopia } });
+  await db.collection('shifts').deleteMany({ tienda: tiendaDe(req), semana: hasta, empleado: { $nin: fueraCopia } });
   for (const s of origen) {
     const fecha = new Date(Date.parse(s.fecha + 'T12:00:00Z') + delta * 86400000).toISOString().slice(0, 10);
     const user = porEmpleado[s.empleado];
@@ -557,7 +607,7 @@ app.post('/api/week/copy', auth, soloGerencia, async (req, res) => {
     if (!acumulados[s.empleado]) acumulados[s.empleado] = [];
     acumulados[s.empleado].push({ fecha, turno: { tipo: s.tipo, inicio: s.inicio, fin: s.fin } });
     await db.collection('shifts').insertOne({
-      tienda: req.user.tienda, semana: hasta, empleado: s.empleado, fecha,
+      tienda: tiendaDe(req), semana: hasta, empleado: s.empleado, fecha,
       tipo: s.tipo, inicio: s.inicio, fin: s.fin
     });
   }
@@ -571,7 +621,7 @@ async function reglasTienda(tienda) {
 }
 
 app.get('/api/week/reglas', auth, soloGerencia, async (req, res) => {
-  res.json({ reglas: await reglasTienda(req.user.tienda) });
+  res.json({ reglas: await reglasTienda(tiendaDe(req)) });
 });
 
 app.put('/api/week/reglas', auth, soloGerencia, async (req, res) => {
@@ -585,7 +635,7 @@ app.put('/api/week/reglas', auth, soloGerencia, async (req, res) => {
     cubrenSabado: lista(b.cubrenSabado)
   };
   await db.collection('settings').updateOne(
-    { tienda: req.user.tienda }, { $set: { tienda: req.user.tienda, reglas } }, { upsert: true }
+    { tienda: tiendaDe(req) }, { $set: { tienda: tiendaDe(req), reglas } }, { upsert: true }
   );
   return res.json({ ok: true, reglas });
 });
@@ -605,32 +655,32 @@ app.put('/api/week/metas', auth, soloGerencia, async (req, res) => {
   if (!fechaValida(semana) || !req.body.metasParciales || typeof req.body.metasParciales !== 'object') {
     return res.status(400).json({ error: 'Metas no válidas' });
   }
-  const users = await db.collection('users').find({ tienda: req.user.tienda, activo: { $ne: false } }).toArray();
-  const metasParciales = await guardarMetas(req.user.tienda, semana, req.body.metasParciales, users);
+  const users = await db.collection('users').find({ tienda: tiendaDe(req), activo: { $ne: false } }).toArray();
+  const metasParciales = await guardarMetas(tiendaDe(req), semana, req.body.metasParciales, users);
   return res.json({ ok: true, semana, metasParciales });
 });
 
 app.post('/api/week/propuestas', auth, soloGerencia, async (req, res) => {
   const semana = req.body.semana;
   if (!fechaValida(semana)) return res.status(400).json({ error: 'Semana no válida' });
-  const { users, restrictions, requests, week } = await datosSemana(req.user.tienda, semana);
+  const { users, restrictions, requests, week } = await datosSemana(tiendaDe(req), semana);
   const fin = new Date(Date.parse(semana + 'T12:00:00Z') + 6 * 86400000).toISOString().slice(0, 10);
-  const eventos = await db.collection('events').find({ tienda: req.user.tienda, fecha: { $gte: semana, $lte: fin } }).toArray();
+  const eventos = await db.collection('events').find({ tienda: tiendaDe(req), fecha: { $gte: semana, $lte: fin } }).toArray();
   const porRestriccion = Object.fromEntries(restrictions.map((r) => [r.empleado, { dias: r.dias, desde: r.desde || '' }]));
   const personas = users.map((u) => ({
     empleado: u.empleado, nombre: u.nombre, jornada: u.jornada, rol: u.rol, color: u.color || '',
-    enOperacion: enOperacion(u), cajaActivada: u.cajaActivada !== false,
+    enOperacion: enOperacion(u), dev: tieneMarcaDev(u), cajaActivada: u.cajaActivada !== false,
     restricciones: u.jornada === 'parcial' ? (porRestriccion[u.empleado] || null) : null
   }));
   const metasParciales = req.body.metasParciales && typeof req.body.metasParciales === 'object'
-    ? await guardarMetas(req.user.tienda, semana, req.body.metasParciales, users)
+    ? await guardarMetas(tiendaDe(req), semana, req.body.metasParciales, users)
     : normalizarMetasParciales((week && week.metasParciales) || {}, users);
-  const contexto = await contextoBorde(req.user.tienda, semana);
+  const contexto = await contextoBorde(tiendaDe(req), semana);
   const propuestas = generarPropuestas({
     semana, personas, metasParciales,
     peticiones: requests.filter((p) => p.desde <= fin && p.hasta >= semana),
     eventos,
-    reglas: req.body.reglas || await reglasTienda(req.user.tienda),
+    reglas: req.body.reglas || await reglasTienda(tiendaDe(req)),
     contexto
   });
   return res.json({ semana, propuestas, metasParciales, contexto });
@@ -641,7 +691,7 @@ app.post('/api/week/aplicar', auth, soloGerencia, async (req, res) => {
   if (!fechaValida(semana) || !turnos || typeof turnos !== 'object') {
     return res.status(400).json({ error: 'Propuesta no válida' });
   }
-  const { users, restrictions, requests } = await datosSemana(req.user.tienda, semana);
+  const { users, restrictions, requests } = await datosSemana(tiendaDe(req), semana);
   const porEmpleado = Object.fromEntries(users.map((u) => [u.empleado, u]));
   const porRestriccion = Object.fromEntries(restrictions.map((r) => [r.empleado, { dias: r.dias, desde: r.desde || '' }]));
   const errores = [];
@@ -665,13 +715,13 @@ app.post('/api/week/aplicar', auth, soloGerencia, async (req, res) => {
       const pidio = requests.some((p) => p.empleado === empleado && fecha >= p.desde && fecha <= p.hasta);
       if (pidio) { errores.push(user.nombre + ' ' + fecha + ': día pedido libre'); continue; }
       docs.push({
-        tienda: req.user.tienda, semana, empleado, fecha, tipo: turno.tipo,
+        tienda: tiendaDe(req), semana, empleado, fecha, tipo: turno.tipo,
         inicio: turno.inicio || (TURNOS[turno.tipo] || {}).inicio || '',
         fin: turno.fin || (TURNOS[turno.tipo] || {}).fin || ''
       });
     }
   }
-  const contexto = await contextoBorde(req.user.tienda, semana);
+  const contexto = await contextoBorde(tiendaDe(req), semana);
   for (const user of users) {
     if (!enOperacion(user)) continue;
     const propios = docs.filter((d) => d.empleado === user.empleado);
@@ -688,11 +738,11 @@ app.post('/api/week/aplicar', auth, soloGerencia, async (req, res) => {
   }
   if (errores.length) return res.status(422).json({ error: errores.join(' '), errores });
   const fueraAplicar = users.filter((u) => !enOperacion(u)).map((u) => u.empleado);
-  await db.collection('shifts').deleteMany({ tienda: req.user.tienda, semana, empleado: { $nin: fueraAplicar } });
+  await db.collection('shifts').deleteMany({ tienda: tiendaDe(req), semana, empleado: { $nin: fueraAplicar } });
   if (docs.length) await db.collection('shifts').insertMany(docs);
   await db.collection('weeks').updateOne(
-    { tienda: req.user.tienda, semana },
-    { $set: { tienda: req.user.tienda, semana, publicado: false } },
+    { tienda: tiendaDe(req), semana },
+    { $set: { tienda: tiendaDe(req), semana, publicado: false } },
     { upsert: true }
   );
   return res.json({ ok: true, aplicados: docs.length });
@@ -713,17 +763,18 @@ async function encargadoDelMes(tienda, mes) {
   return doc ? { mes: doc.mes, empleado: doc.empleado, nombre: doc.nombre || '' } : null;
 }
 
-async function enTurnoEnFecha(usuario, fecha) {
+async function enTurnoEnFecha(usuario, fecha, tienda) {
+  const tiendaObjetivo = tienda || usuario.tienda;
   const anterior = sumarDiasFecha(fecha, -1);
   const [users, shifts, semanaActual, semanaAnterior] = await Promise.all([
-    db.collection('users').find({ tienda: usuario.tienda, activo: { $ne: false } }).sort({ nombre: 1 }).toArray(),
-    db.collection('shifts').find({ tienda: usuario.tienda, fecha: { $in: [anterior, fecha] } }).toArray(),
-    db.collection('weeks').findOne({ tienda: usuario.tienda, semana: lunesDeFecha(fecha) }),
-    db.collection('weeks').findOne({ tienda: usuario.tienda, semana: lunesDeFecha(anterior) })
+    db.collection('users').find({ tienda: tiendaObjetivo, activo: { $ne: false } }).sort({ nombre: 1 }).toArray(),
+    db.collection('shifts').find({ tienda: tiendaObjetivo, fecha: { $in: [anterior, fecha] } }).toArray(),
+    db.collection('weeks').findOne({ tienda: tiendaObjetivo, semana: lunesDeFecha(fecha) }),
+    db.collection('weeks').findOne({ tienda: tiendaObjetivo, semana: lunesDeFecha(anterior) })
   ]);
   const publicado = !!(semanaActual && semanaActual.publicado);
   const personas = personasEnTurno(users, shifts, fecha, anterior)
-    .filter((persona) => usuario.rol === 'gerencia' || publicado
+    .filter((persona) => usuario.esAdmin || publicado
       || (persona.turno.fecha === anterior && semanaAnterior && semanaAnterior.publicado));
   return { users, personas, publicado };
 }
@@ -742,12 +793,12 @@ app.get('/api/desviaciones', auth, requiereCaja, async (req, res) => {
   const hoyMx = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Mexico_City' }).format(new Date());
   const fecha = fechaValida(req.query.fecha) ? req.query.fecha : hoyMx;
   const mes = mesValido(req.query.mes) ? req.query.mes : mesDe(fecha);
-  const encargado = await encargadoDelMes(req.user.tienda, mes);
-  const esEncargado = esEncargadoDelMes(req.user, encargado, mes);
-  const veTodo = req.user.rol === 'gerencia' || esEncargado;
+  const encargado = await encargadoDelMes(tiendaDe(req), mes);
+  const esEncargado = tiendaDe(req) === req.user.tienda && esEncargadoDelMes(req.user, encargado, mes);
+  const veTodo = req.esAdmin || esEncargado;
   const [{ users, personas, publicado }, todos] = await Promise.all([
-    enTurnoEnFecha(req.user, fecha),
-    db.collection('desviaciones').find({ tienda: req.user.tienda }).sort({ fecha: -1, creado: -1 }).toArray()
+    enTurnoEnFecha(req.user, fecha, tiendaDe(req)),
+    db.collection('desviaciones').find({ tienda: tiendaDe(req) }).sort({ fecha: -1, creado: -1 }).toArray()
   ]);
   const fueraCaja = new Set(users.filter((u) => !enOperacion(u)).map((u) => String(u.empleado)));
   const visibles = todos.filter((m) => mesDe(m.fecha) === mes
@@ -765,7 +816,7 @@ app.get('/api/desviaciones', auth, requiereCaja, async (req, res) => {
       ? personas.filter((p) => veTodo || String(p.empleado) === String(req.user.empleado))
       : [],
     receptoresEnTurno: personas,
-    equipo: req.user.rol === 'gerencia'
+    equipo: req.esAdmin
       ? users.filter(enOperacion).map((u) => ({ empleado: u.empleado, nombre: u.nombre, rol: u.rol, color: u.color || '' }))
       : [],
     movimientos: visibles.map(movimientoPublico),
@@ -780,17 +831,17 @@ app.put('/api/desviaciones/encargado', auth, requiereCaja, soloGerencia, async (
   const mes = req.body.mes;
   if (!mesValido(mes)) return res.status(400).json({ error: 'Mes no válido' });
   if (!req.body.empleado) {
-    await db.collection('conciliaciones').deleteOne({ tienda: req.user.tienda, mes });
+    await db.collection('conciliaciones').deleteOne({ tienda: tiendaDe(req), mes });
     return res.json({ ok: true, encargado: null });
   }
   const user = await db.collection('users').findOne({
-    tienda: req.user.tienda, empleado: texto(req.body.empleado, 30), activo: { $ne: false }
+    tienda: tiendaDe(req), empleado: texto(req.body.empleado, 30), activo: { $ne: false }
   });
   if (!user) return res.status(404).json({ error: 'Empleado no encontrado' });
   if (!enOperacion(user)) return res.status(422).json({ error: user.nombre + ' no forma parte de la operación' });
-  const doc = { tienda: req.user.tienda, mes, empleado: user.empleado, nombre: user.nombre, elegidoPor: req.user.empleado, actualizado: new Date() };
+  const doc = { tienda: tiendaDe(req), mes, empleado: user.empleado, nombre: user.nombre, elegidoPor: req.user.empleado, actualizado: new Date() };
   await db.collection('conciliaciones').updateOne(
-    { tienda: req.user.tienda, mes }, { $set: doc }, { upsert: true }
+    { tienda: tiendaDe(req), mes }, { $set: doc }, { upsert: true }
   );
   return res.json({ ok: true, encargado: { mes, empleado: user.empleado, nombre: user.nombre } });
 });
@@ -806,35 +857,32 @@ app.post('/api/desviaciones', auth, requiereCaja, async (req, res) => {
   if (!(monto > 0) || monto > 100000 || extraMonto < 0 || extraMonto > 100000) {
     return res.status(400).json({ error: 'Monto no válido' });
   }
-  const encargado = await encargadoDelMes(req.user.tienda, mesDe(fecha));
+  const encargado = await encargadoDelMes(tiendaDe(req), mesDe(fecha));
   if (!puedeRegistrarA(req.user, req.body.empleado, encargado, fecha)) {
     return res.status(403).json({ error: 'Solo puedes registrar tus desviaciones; a un compañero solo el encargado de ese mes' });
   }
-  const { personas } = await enTurnoEnFecha(req.user, fecha);
+  const { personas } = await enTurnoEnFecha(req.user, fecha, tiendaDe(req));
   const objetivo = personas.find((p) => String(p.empleado) === String(req.body.empleado));
   if (!objetivo) return res.status(422).json({ error: 'Esa persona no está en turno ese día' });
   const noZeta = texto(req.body.noZeta, 40);
   if (tipo !== 'abono' && !noZeta) return res.status(400).json({ error: 'Falta el No. Zeta' });
   const docs = [{
-    tienda: req.user.tienda, fecha, empleado: objetivo.empleado, nombre: objetivo.nombre,
+    tienda: tiendaDe(req), fecha, empleado: objetivo.empleado, nombre: objetivo.nombre,
     tipo, monto, noZeta: tipo === 'abono' ? '' : noZeta,
     receptorEmpleado: '', receptorNombre: '',
-    estado: tipo === 'abono' && req.user.rol !== 'gerencia' ? 'PENDIENTE_APROBACION' : (tipo === 'abono' ? 'APROBADO' : 'REAL'),
+    estado: tipo === 'abono' && !req.esAdmin ? 'PENDIENTE_APROBACION' : (tipo === 'abono' ? 'APROBADO' : 'REAL'),
     registradoPor: req.user.empleado, registradoPorNombre: req.user.nombre, creado: new Date()
   }];
   const montoExtra = tipo === 'extra' ? monto : extraMonto;
   if (montoExtra > 0 && tipo !== 'abono') {
     const receptor = personas.find((p) => String(p.empleado) === String(req.body.receptorEmpleado));
     if (!receptor) return res.status(422).json({ error: 'A quién se le deja debe estar en turno ese día' });
-    if (String(receptor.empleado) === String(objetivo.empleado)) {
-      return res.status(400).json({ error: 'El extra se le deja a otro compañero' });
-    }
     if (tipo === 'extra') {
       docs[0].receptorEmpleado = receptor.empleado;
       docs[0].receptorNombre = receptor.nombre;
     } else {
       docs.push({
-        tienda: req.user.tienda, fecha, empleado: objetivo.empleado, nombre: objetivo.nombre,
+        tienda: tiendaDe(req), fecha, empleado: objetivo.empleado, nombre: objetivo.nombre,
         tipo: 'extra', monto: montoExtra, noZeta,
         receptorEmpleado: receptor.empleado, receptorNombre: receptor.nombre,
         estado: 'REAL', registradoPor: req.user.empleado,
@@ -849,12 +897,12 @@ app.post('/api/desviaciones', auth, requiereCaja, async (req, res) => {
 async function movimientoEditable(req, res) {
   let id;
   try { id = new ObjectId(req.params.id); } catch { res.status(404).json({ error: 'Registro no encontrado' }); return null; }
-  const mov = await db.collection('desviaciones').findOne({ _id: id, tienda: req.user.tienda });
+  const mov = await db.collection('desviaciones').findOne({ _id: id, tienda: tiendaDe(req) });
   if (!mov) { res.status(404).json({ error: 'Registro no encontrado' }); return null; }
-  const encargado = await encargadoDelMes(req.user.tienda, mesDe(mov.fecha));
+  const encargado = await encargadoDelMes(tiendaDe(req), mesDe(mov.fecha));
   const propio = String(mov.empleado) === String(req.user.empleado);
   const loRegistro = String(mov.registradoPor || '') === String(req.user.empleado);
-  if (req.user.rol !== 'gerencia' && !propio
+  if (!req.esAdmin && !propio
     && !(esEncargadoDelMes(req.user, encargado, mesDe(mov.fecha)) && loRegistro)) {
     res.status(403).json({ error: 'No puedes editar ese registro' });
     return null;
@@ -872,7 +920,7 @@ app.patch('/api/desviaciones/:id', auth, requiereCaja, async (req, res) => {
     cambios.monto = monto;
   }
   if (req.body.noZeta !== undefined && mov.tipo !== 'abono') cambios.noZeta = texto(req.body.noZeta, 40);
-  if (req.body.fecha !== undefined && req.user.rol === 'gerencia') {
+  if (req.body.fecha !== undefined && req.esAdmin) {
     if (!fechaValida(req.body.fecha)) return res.status(400).json({ error: 'Fecha no válida' });
     cambios.fecha = req.body.fecha;
   }
@@ -887,7 +935,7 @@ app.post('/api/desviaciones/:id/estado', auth, requiereCaja, soloGerencia, async
   let id;
   try { id = new ObjectId(req.params.id); } catch { return res.status(404).json({ error: 'Registro no encontrado' }); }
   const r = await db.collection('desviaciones').updateOne(
-    { _id: id, tienda: req.user.tienda }, { $set: { estado: req.body.estado } }
+    { _id: id, tienda: tiendaDe(req) }, { $set: { estado: req.body.estado } }
   );
   if (!r.matchedCount) return res.status(404).json({ error: 'Registro no encontrado' });
   return res.json({ ok: true });

@@ -303,3 +303,5 @@ table.mapa-completo .completo-nombre {
 table.mapa-completo thead .completo-nombre { z-index: 2; background: #f6c177; }
 table.mapa-completo td.celda { min-width: 82px; }
 table.mapa-completo .celda-btn { padding: 4px; }
+.modo-cuenta { width: 190px; margin-top: 6px; }
+.modo-cuenta button { min-height: 36px; padding: 4px 8px; }

@@ -7,6 +7,7 @@ const { generarPropuestas, coberturaDia } = require('../lib/propuestas');
 const {
   cajaActivada, puedeRegistrarA, puedeVerDesviacionesDe, personasEnTurno, resumenDesviaciones
 } = require('../lib/desviaciones');
+const { tieneMarcaDev, modoDevActivo, esAdmin } = require('../lib/permisos');
 
 const restricciones = {
   dias: {
@@ -636,6 +637,34 @@ assert.equal(resumenJose.incidencias, 1);
 assert.equal(resumenDesviaciones([
   { fecha: '2027-01-07', empleado: '2', tipo: 'extra', monto: 20, receptorEmpleado: '3', estado: 'REAL' }
 ], '3', '2027-01').deudaActiva, 20);
+// Auto-extra/auto-faltante: dejarse a uno mismo no crea deuda fantasma.
+const autoFaltante = resumenDesviaciones([
+  { fecha: '2027-01-10', empleado: '2', tipo: 'faltante', monto: 100, estado: 'REAL' },
+  { fecha: '2027-01-10', empleado: '2', tipo: 'extra', monto: 40, receptorEmpleado: '2', estado: 'REAL' }
+], '2', '2027-01');
+assert.equal(autoFaltante.deudaActiva, 100);
+assert.equal(autoFaltante.extra, 0);
+const autoSobrante = resumenDesviaciones([
+  { fecha: '2027-01-10', empleado: '2', tipo: 'sobrante', monto: 50, estado: 'REAL' },
+  { fecha: '2027-01-10', empleado: '2', tipo: 'extra', monto: 50, receptorEmpleado: '2', estado: 'REAL' }
+], '2', '2027-01');
+assert.equal(autoSobrante.deudaActiva, 0);
+assert.equal(autoSobrante.balance, 50);
+assert.equal(autoSobrante.extra, 0);
+// Dev: marca + modo, empleado sin marca no entra aunque pida modo dev.
+const joseDev = { empleado: '2', nombre: 'José', rol: 'empleado', dev: true };
+const sinMarca = { empleado: '3', nombre: 'Julieta', rol: 'empleado' };
+assert.equal(tieneMarcaDev(joseDev), true);
+assert.equal(modoDevActivo(joseDev, 'empleado'), false);
+assert.equal(modoDevActivo(joseDev, 'dev'), true);
+assert.equal(modoDevActivo(sinMarca, 'dev'), false);
+assert.equal(esAdmin(joseDev, 'empleado'), false);
+assert.equal(esAdmin(joseDev, 'dev'), true);
+assert.equal(esAdmin(sinMarca, 'dev'), false);
+assert.equal(esAdmin(gerenteDesv, 'empleado'), true);
+assert.equal(puedeRegistrarA({ ...joseDev, modoDev: true, esAdmin: true }, '3', null, '2027-02-10'), true);
+assert.equal(puedeRegistrarA(joseDev, '3', null, '2027-02-10'), false);
+assert.equal(puedeVerDesviacionesDe({ ...joseDev, modoDev: true, esAdmin: true }, '3', null, '2027-02'), true);
 
 
 assert.equal(cajaActivada(null), true);
@@ -657,5 +686,12 @@ assert.ok(frente.includes("completo=1"), 'horario completo no pide todo el equip
 assert.ok(servidor.includes("req.query.completo === '1'"), 'servidor no entrega horario completo');
 assert.ok(frente.includes("desvTipo === 'faltante' ? 'Cantidad que se deja' : 'Extra que deja'"),
   'etiqueta de faltante/sobrante incorrecta');
+assert.ok(!servidor.includes('El extra se le deja a otro compañero'), 'queda candado de auto-extra');
+assert.ok(servidor.includes("modoDevActivo(user, req.headers['x-modo'])"), 'servidor no valida marca dev');
+assert.ok(servidor.includes("app.get('/api/dev/tiendas', auth, soloDev"), 'panel dev sin cierre soloDev');
+assert.ok(servidor.includes("app.post('/api/dev/activar'"), 'sin activación dev con setup');
+assert.ok(frente.includes('data-modo-cuenta="empleado"') && frente.includes('data-modo-cuenta="dev"'),
+  'sin interruptor Empleado/Dev');
+assert.ok(frente.includes("vista === 'dev'"), 'sin vista Dev');
 
 console.log('harness ok');
