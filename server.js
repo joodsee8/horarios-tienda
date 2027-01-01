@@ -403,20 +403,23 @@ app.get('/api/week', auth, async (req, res) => {
   if (!fechaValida(semana)) return res.status(400).json({ error: 'Semana no válida' });
   const { users, shifts, week, restrictions, requests } = await datosSemana(req.user.tienda, semana);
   const publicado = !!(week && week.publicado);
+  const completo = req.query.completo === '1';
   const porRestriccion = Object.fromEntries(restrictions.map((r) => [r.empleado, { dias: r.dias, desde: r.desde || '' }]));
   const personas = users
     .filter(enOperacion)
-    .filter((u) => req.user.rol === 'gerencia' || u.empleado === req.user.empleado)
+    .filter((u) => req.user.rol === 'gerencia' || completo || u.empleado === req.user.empleado)
     .map((u) => {
       const propios = shifts.filter((s) => s.empleado === u.empleado);
+      const veRestricciones = req.user.rol === 'gerencia' || u.empleado === req.user.empleado;
       return {
         ...usuarioPublico(u),
         turnos: Object.fromEntries(propios.map((s) => [s.fecha, { tipo: s.tipo, inicio: s.inicio, fin: s.fin }])),
         resumen: resumenSemana(u.jornada, propios),
-        restricciones: u.jornada === 'parcial' ? (porRestriccion[u.empleado] || null) : undefined
+        restricciones: veRestricciones && u.jornada === 'parcial' ? (porRestriccion[u.empleado] || null) : undefined
       };
     });
   if (req.user.rol !== 'gerencia' && !publicado) {
+    if (completo) return res.json({ semana, publicado, personas: [], peticiones: [] });
     return res.json({ semana, publicado, personas: personas.map((p) => ({ ...p, turnos: {}, resumen: resumenSemana(p.jornada, []) })), peticiones: [] });
   }
   const finSemana = new Date(semana + 'T12:00:00Z');

@@ -652,5 +652,10 @@ assert.ok(!frente.includes('sin segunda persona'), 'frente repite cortes en text
 assert.ok(!frente.includes('entre 12:00 y 20:00'), 'frente repite 12-20 en texto');
 assert.ok(frente.includes("persona.rol === 'gerencia'"), 'frente no excluye gerencia del horario');
 assert.ok(servidor.includes('Gerencia no cuenta en el horario'), 'servidor no rechaza turno de gerencia');
+assert.ok(frente.includes('Ver horario completo'), 'empleado sin botón de horario completo');
+assert.ok(frente.includes("completo=1"), 'horario completo no pide todo el equipo');
+assert.ok(servidor.includes("req.query.completo === '1'"), 'servidor no entrega horario completo');
+assert.ok(frente.includes("desvTipo === 'faltante' ? 'Cantidad que se deja' : 'Extra que deja'"),
+  'etiqueta de faltante/sobrante incorrecta');
 
 console.log('harness ok');

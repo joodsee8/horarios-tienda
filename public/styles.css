@@ -293,3 +293,13 @@ table.mini-mapa td.mini-descanso .mini-turno-btn,
 table.mini-mapa td.mini-peticion .mini-turno-btn { font-size: 7.5px; letter-spacing: -.02em; }
 .desv-resumen, .desv-mov { padding: 12px; }
 .desv-mov .row button { min-height: 40px; }
+.completo-wrap { -webkit-overflow-scrolling: touch; border: 1.5px solid #9aa79f; border-radius: 10px; }
+table.mapa-completo { min-width: 760px; }
+table.mapa-completo .completo-nombre {
+  position: sticky; left: 0; z-index: 1; min-width: 132px; max-width: 132px;
+  text-align: left; padding: 7px 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  box-shadow: 2px 0 4px rgba(0,0,0,.16);
+}
+table.mapa-completo thead .completo-nombre { z-index: 2; background: #f6c177; }
+table.mapa-completo td.celda { min-width: 82px; }
+table.mapa-completo .celda-btn { padding: 4px; }

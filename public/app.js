@@ -190,7 +190,7 @@ function nav() {
     ? [['dashboard', 'Inicio'], ['horario', 'Horario'], ['peticiones', 'Peticiones'], ['desviaciones', 'Caja'], ['equipo', 'Equipo'], ['mas', 'Más']]
     : [['inicio', 'Inicio'], ['mi-horario', 'Horario'], ['peticiones', 'Pedir día'], ['desviaciones', 'Caja'], ...(usuario.jornada === 'parcial' ? [['restricciones', 'Restricciones']] : [['mas', 'Más']])])
     .filter(([id]) => conCaja || id !== 'desviaciones');
-  const boton = ([id, txt]) => `<button data-vista="${id}" class="${vista === id ? 'active' : ''}">${txt}${id === 'peticiones' && usuario.rol === 'gerencia' && pendientes ? `<span class="nav-badge">${pendientes}</span>` : ''}</button>`;
+  const boton = ([id, txt]) => `<button data-vista="${id}" class="${vista === id || (id === 'mi-horario' && vista === 'horario-completo') ? 'active' : ''}">${txt}${id === 'peticiones' && usuario.rol === 'gerencia' && pendientes ? `<span class="nav-badge">${pendientes}</span>` : ''}</button>`;
   return `<header class="top"><div class="wrap fila-top">
     <div><h1>Horarios</h1><div class="muted">${esc(usuario.nombre)} · Tienda ${esc(usuario.tienda)}</div></div>
     <nav class="nav-top">${items.map(boton).join('')}<button id="salir">Salir</button></nav>
@@ -203,6 +203,7 @@ async function pintar() {
   let contenido = '';
   if (vista === 'dashboard') contenido = vistaDashboard();
   else if (vista === 'horario' || vista === 'mi-horario') contenido = await vistaHorario();
+  else if (vista === 'horario-completo') contenido = await vistaHorarioCompleto();
   else if (vista === 'equipo') contenido = vistaEquipo();
   else if (vista === 'eventos') contenido = vistaEventos();
   else if (vista === 'inicio') contenido = await vistaInicio();
@@ -316,7 +317,7 @@ async function vistaDesviaciones() {
         ${desvTipo !== 'abono' ? '<label>No. Zeta<input name="noZeta" required placeholder="Ej. Z-1024"></label>' : ''}
       </div>
       ${desvTipo !== 'abono' ? `<div class="grid2">
-        <label>Extra que deja ($)<input name="extraMonto" type="number" step="0.01" min="0" inputmode="decimal" placeholder="0.00"></label>
+        <label>${desvTipo === 'faltante' ? 'Cantidad que se deja' : 'Extra que deja'} ($)<input name="extraMonto" type="number" step="0.01" min="0" inputmode="decimal" placeholder="0.00"></label>
         <label>Se lo deja a
           <select name="receptorEmpleado">
             <option value="">Nadie</option>
@@ -999,6 +1000,7 @@ async function vistaHorario() {
         <button id="descargarImagen">Descargar imagen</button>
         <button id="copiarTexto">Copiar texto</button>
       </div>` : ''}
+      ${!gerencia ? '<button data-ir="horario-completo" class="primary grande">Ver horario completo</button>' : ''}
       <div class="segmentado" role="tablist">
         <button data-modo="dia" class="${modoHorario === 'dia' ? 'active' : ''}">Por día</button>
         <button data-modo="semana" class="${modoHorario === 'semana' ? 'active' : ''}">Semana completa</button>
@@ -1327,6 +1329,37 @@ function vistaEventos() {
   </section>`;
 }
 
+async function vistaHorarioCompleto() {
+  semanaData = soloOperacion(await api('/api/week?semana=' + semana + '&completo=1'));
+  contextoSemana = semanaData.contexto || {};
+  const dias = DIAS.map((_, i) => sumarDias(semana, i));
+  const filas = semanaData.personas.map((p) => `<tr>
+      <td class="completo-nombre" style="background:${colorPersona(p)}"><strong>${esc(p.nombre)}</strong>${String(p.empleado) === String(usuario.empleado) ? ' <span class="badge">Tú</span>' : ''}</td>
+      ${dias.map((fecha) => {
+        const t = p.turnos[fecha];
+        const pidio = semanaData.peticiones.filter((x) => x.empleado === p.empleado && fecha >= x.desde && fecha <= x.hasta);
+        return `<td class="celda ${claseCelda(t, pidio)}" style="background:${fondoCelda(p, t, pidio)}"><div class="celda-btn">${celdaInterior(t, pidio)}</div></td>`;
+      }).join('')}
+      <td class="horas-total ${claseHoras(p)}" style="background:${colorPersona(p)}">${p.resumen.horas}<span>/${p.jornada === 'parcial' ? '24 mín.' : '46'}</span></td>
+    </tr>`).join('');
+  return `<section class="grid">
+    <div class="card grid">
+      <div class="row spread"><h2>Horario completo</h2>
+      <span class="badge ${semanaData.publicado ? 'ok' : 'warn'}">${semanaData.publicado ? 'Publicado' : 'Sin publicar'}</span></div>
+      <div class="muted">Semana del ${fmtFecha(semana)} al ${fmtFecha(sumarDias(semana, 6))}</div>
+      <div class="semana-nav">
+        <button id="semanaAnterior" class="grande">← Anterior</button>
+        <button id="semanaSiguiente" class="grande">Siguiente →</button>
+      </div>
+      <button data-ir="mi-horario" class="grande">Ver mi horario</button>
+    </div>
+    ${semanaData.publicado && filas ? `<div class="tablewrap completo-wrap"><table class="mapa mapa-completo">
+      <thead><tr class="enc-dia"><th class="completo-nombre">NOMBRE</th>${dias.map((f, i) => `<th>${DIAS_TXT[DIAS[i]].slice(0, 3).toUpperCase()}<br>${Number(f.slice(8))}</th>`).join('')}<th>HORAS</th></tr></thead>
+      <tbody>${filas}</tbody>
+    </table></div>` : '<div class="card muted">Sin publicar</div>'}
+  </section>`;
+}
+
 async function vistaInicio() {
   semanaData = soloOperacion(await api('/api/week?semana=' + semana));
   contextoSemana = semanaData.contexto || {};
@@ -1340,6 +1373,7 @@ async function vistaInicio() {
     <div class="card grid proximo-turno" style="background:${colorPersona(usuario)}"><h2>${esc(usuario.nombre)}</h2>
       ${proximo ? `<div class="muted">Próximo turno</div><div class="proximo-grande">${fmtFecha(proximo.f)}</div><div class="proximo-hora">${esc(textoTurno(proximo.t))}</div>` : '<p>Sin próximo turno</p>'}
       <div class="acciones-dobles"><button data-ir="mi-horario" class="primary grande">Ver mi horario</button><button data-ir="peticiones" class="grande">Pedir un día</button></div>
+      <button data-ir="horario-completo" class="grande">Ver horario completo</button>
       ${usuario.jornada === 'parcial' ? '<button data-ir="restricciones" class="grande">Mis restricciones</button>' : ''}
     </div>
     <h2>Mis peticiones</h2>
