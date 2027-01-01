@@ -14,6 +14,7 @@ const {
   puedeVerDesviacionesDe, personasEnTurno, resumenDesviaciones
 } = require('./lib/desviaciones');
 const { tieneMarcaDev, modoDevActivo, esAdmin } = require('./lib/permisos');
+const { ICONOS } = require('./lib/iconos');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -30,6 +31,17 @@ app.use(cors({
     return cb(new Error('Origen no permitido'));
   }
 }));
+Object.entries(ICONOS).forEach(([nombre, base64]) => {
+  const png = Buffer.from(base64, 'base64');
+  app.get('/' + nombre, (req, res) => {
+    res.set({
+      'Content-Type': 'image/png',
+      'Content-Length': png.length,
+      'Cache-Control': 'public, max-age=604800, immutable'
+    });
+    return res.send(png);
+  });
+});
 app.use(express.static(path.join(__dirname, 'public')));
 
 async function conectarMongo() {

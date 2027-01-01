@@ -11,7 +11,7 @@
   "name": "horarios-tienda",
   "private": true,
   "scripts": {
-    "check": "node --check server.js && node --check lib/logic.js && node --check lib/propuestas.js && node --check lib/desviaciones.js && node --check lib/permisos.js && node --check public/app.js && node --check tools/harness.cjs",
+    "check": "node --check server.js && node --check lib/logic.js && node --check lib/propuestas.js && node --check lib/desviaciones.js && node --check lib/permisos.js && node --check lib/iconos.js && node --check public/app.js && node --check tools/harness.cjs",
     "start": "node server.js",
     "test": "node tools/harness.cjs"
   },

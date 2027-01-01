@@ -9,7 +9,8 @@ Stack: Node + Express + MongoDB (driver oficial). Sin Supabase.
 - `server.js` — API y servidor del frontend
 - `lib/logic.js` — validación de restricciones y horas
 - `lib/propuestas.js` — motor de propuestas de horario y reglas fijas
-- `public/` — frontend (`index.html`, `app.js`, `styles.css`, `config.js`)
+- `lib/iconos.js` — iconos PNG en base64; el servidor los sirve sin archivos binarios en el repo
+- `public/` — frontend (`index.html`, `app.js`, `styles.css`, `config.js`); `public/vercel.json` reescribe los iconos PNG a Render
 - `tools/harness.cjs` — pruebas de la lógica
 - `render.yaml` — servicio de Render
 - `vercel.json` — frontend en Vercel

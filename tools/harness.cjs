@@ -694,4 +694,22 @@ assert.ok(frente.includes('data-modo-cuenta="empleado"') && frente.includes('dat
   'sin interruptor Empleado/Dev');
 assert.ok(frente.includes("vista === 'dev'"), 'sin vista Dev');
 
+const { ICONOS } = require('../lib/iconos');
+const tamanosIcono = {
+  'favicon-16.png': 16, 'favicon-32.png': 32, 'apple-touch-icon.png': 180,
+  'icon-192.png': 192, 'icon-512.png': 512
+};
+Object.entries(tamanosIcono).forEach(([nombre, tamano]) => {
+  const png = Buffer.from(ICONOS[nombre] || '', 'base64');
+  assert.deepEqual([...png.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10], nombre + ' no es PNG');
+  assert.equal(png.readUInt32BE(16), tamano, nombre + ' ancho');
+  assert.equal(png.readUInt32BE(20), tamano, nombre + ' alto');
+});
+assert.ok(servidor.includes("require('./lib/iconos')"), 'servidor no sirve iconos PNG');
+const vercelPublic = JSON.parse(fs.readFileSync(__dirname + '/../public/vercel.json', 'utf8'));
+assert.deepEqual(vercelPublic.rewrites.map((r) => r.source),
+  Object.keys(tamanosIcono).map((n) => '/' + n), 'Vercel no reescribe iconos a Render');
+assert.ok(vercelPublic.rewrites.every((r) => r.destination.startsWith('https://horarios-tienda.onrender.com/')),
+  'rewrite de iconos fuera de Render');
+
 console.log('harness ok');

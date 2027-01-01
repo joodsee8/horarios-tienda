@@ -1,1 +1,25 @@
-{"cleanUrls":true}
+{
+  "cleanUrls": true,
+  "rewrites": [
+    {
+      "source": "/favicon-16.png",
+      "destination": "https://horarios-tienda.onrender.com/favicon-16.png"
+    },
+    {
+      "source": "/favicon-32.png",
+      "destination": "https://horarios-tienda.onrender.com/favicon-32.png"
+    },
+    {
+      "source": "/apple-touch-icon.png",
+      "destination": "https://horarios-tienda.onrender.com/apple-touch-icon.png"
+    },
+    {
+      "source": "/icon-192.png",
+      "destination": "https://horarios-tienda.onrender.com/icon-192.png"
+    },
+    {
+      "source": "/icon-512.png",
+      "destination": "https://horarios-tienda.onrender.com/icon-512.png"
+    }
+  ]
+}
